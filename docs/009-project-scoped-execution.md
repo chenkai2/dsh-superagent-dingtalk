@@ -49,6 +49,9 @@ executor.directory = '' 时 executionRoot = <stateDir>/work；本机当前为 <w
 - **判据是「目录里有 `.git`」**：`.git` 可以是目录（普通 checkout）或文件（worktree / 子模块）。bare 仓库没有 `.git`，但**实测它的 `rev-parse --git-common-dir` 返回 `.`、分支 `HEAD`，与普通仓库无法区分**，所以必须在同一次 `rev-parse` 里加 `--is-bare-repository` 判掉。
 - **`commonDir` 必须是绝对路径**：`git rev-parse --git-common-dir` 在仓库根目录下返回**相对的 `.git`**（本机 git 2.49.0），按字面去重会把 153 个项目塌成 1 个。必须加 `--path-format=absolute` 并 `realpath`（`/data1` 是符号链接，git 返回 realpath，天然与字面路径不等）。
 - **去重键 = `realpath(commonDir)`**：同一仓库的多个 worktree 只能出一条索引项，否则 `indexed` 判定会常态性歧义。
+- **`path` 用配置写法，身份用 realpath**：索引项的 `path` 与 `skipped[].path` 都是扫描时拼出的字面路径（`<root>/<name>`），不 realpath，这样面板里的一处与工单
+  `execution.directory` / `writeRoot` 是用户配置的那个字符串（`/data1/...` 不会变成 `/Users/...`）。**去重键、主 worktree 判定、`below()` 边界判定一律走
+  realpath**：同一处两种写法只出一条索引项，也只是同一个目录。`git worktree add` 的目标路径因此也是配置写法，`git worktree list` 里显示的就是它。
 - **子模块不是靠 commonDir 归并掉的**：子模块的 commonDir 是 `parent/.git/modules/<name>`，与父仓**不同**，归并不会发生。正确判据是 `git rev-parse --show-superproject-working-tree`（有输出即子模块）→ 跳过。
 - **代表路径**：同一 commonDir 有多个 checkout 时（本机 tap 仓有 44 个），取「主 worktree」：`git rev-parse --show-toplevel` 与 commonDir 的父目录一致的那一个；退而取有 `remote.origin.url`、且路径最浅的一个。索引里只留代表路径，其余记在 `checkouts: [...]` 供排查。
 - **别名表独立、可编辑（已定）**：`<stateDir>/projects-aliases.json`，形如
