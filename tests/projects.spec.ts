@@ -49,7 +49,7 @@ describe('project index', () => {
 
     expect(state.count).toBe(2)
     expect(state.projects.map(project => project.name).sort()).toEqual(['alpha', 'beta'])
-    expect(state.skipped.map(entry => entry.path.replace(realpathSync(root), '')).sort()).toEqual(['/broken', '/linked'])
+    expect(state.skipped.map(entry => entry.path.replace(root, '')).sort()).toEqual(['/broken', '/linked'])
     expect(state.skipped.find(entry => entry.path.endsWith('/linked'))?.why).toContain('bare')
     expect(state.skipped.find(entry => entry.path.endsWith('/broken'))?.why).toMatch(/git|repository|rev-parse/i)
 
@@ -62,7 +62,7 @@ describe('project index', () => {
     expect(file.generatedAt).toBe(state.generatedAt)
     expect(file.projects.map(project => project.name).sort()).toEqual(['alpha', 'beta'])
     const entry = file.projects.find(project => project.name === 'alpha')!
-    expect(entry).toMatchObject({ path: realpathSync(alpha), commonDir: realpathSync(join(alpha, '.git')), head: head(alpha), branch: 'main' })
+    expect(entry).toMatchObject({ path: join(root, 'alpha'), commonDir: realpathSync(join(alpha, '.git')), head: head(alpha), branch: 'main' })
     expect(entry.committedAt).toBeTruthy()
     expect(Date.parse(entry.committedAt!)).not.toBeNaN()
     // Both checkouts of alpha share one entry; the main worktree is the representative and the other is recorded beside it.
@@ -71,7 +71,7 @@ describe('project index', () => {
     expect(file.skipped).toHaveLength(2)
   }, 30_000)
 
-  it('normalizes every checkout to its real path, so a symlinked root cannot change an entry', async () => {
+  it('spells an entry the way the configured root does, so one place is one string', async () => {
     const base = scratch(), stateDir = scratch()
     const realRoot = join(base, 'real-root')
     const alpha = repository(join(realRoot, 'alpha'))
@@ -83,8 +83,13 @@ describe('project index', () => {
 
     expect(state.count).toBe(1)
     const entry = index.list('alpha')[0]!
-    expect(entry.path).toBe(realpathSync(alpha))
-    expect(entry.path).not.toBe(join(linkedRoot, 'alpha'))
+    // The panel and every path a Ticket records spell a project the way the operator configured its root, so one place is one
+    // string: `/data1` stays `/data1` even though git answers `/Users/...` for the same directory.
+    expect(entry.path).toBe(join(linkedRoot, 'alpha'))
+    expect(entry.path).not.toBe(realpathSync(alpha))
+    // Identity is still the repository's real path, so one entry stands for every spelling that reaches it.
+    expect(entry.commonDir).toBe(realpathSync(join(alpha, '.git')))
+    expect(entry.name).toBe('alpha')
   }, 30_000)
 
   it('keeps the previous snapshot when its execution root disappears', async () => {
@@ -163,7 +168,7 @@ describe('project index', () => {
 
     expect(state.count).toBe(0)
     expect(state.skipped).toHaveLength(1)
-    expect(state.skipped[0]?.path).toBe(realpathSync(join(parent, 'mods', 'sub')))
+    expect(state.skipped[0]?.path).toBe(join(parent, 'mods', 'sub'))
     expect(state.skipped[0]?.why).toContain('submodule')
   }, 30_000)
 
@@ -272,7 +277,7 @@ describe('project resolution', () => {
   it('marks a name the source text contains as named, one it does not as indexed, and an alias hit as alias', async () => {
     const index = await build({ 阿尔法: 'alpha' })
 
-    expect(index.resolve('alpha', '把 alpha 的按钮文案改一下')).toMatchObject({ name: 'alpha', path: realpathSync(alpha), basis: 'named' })
+    expect(index.resolve('alpha', '把 alpha 的按钮文案改一下')).toMatchObject({ name: 'alpha', path: join(root, 'alpha'), basis: 'named' })
     expect(index.resolve('alpha', '把按钮文案改一下')).toMatchObject({ name: 'alpha', basis: 'indexed' })
     expect(index.resolve(undefined, '把阿尔法的按钮文案改一下')).toMatchObject({ name: 'alpha', basis: 'alias' })
     // The alias names a project in the text, so a model that names the alias is still named.
@@ -331,13 +336,13 @@ describe('project index over HTTP and the main Session tool', () => {
       await new Promise<void>(resolve => setTimeout(resolve, 10))
     }
     expect(status!.body).toMatchObject({ root: work, count: 1, generatedAt: expect.any(String), skipped: [], problem: null,
-      diff: { added: ['demo'], removed: [] }, projects: [expect.objectContaining({ name: 'demo', path: realpathSync(demo) })] })
+      diff: { added: ['demo'], removed: [] }, projects: [expect.objectContaining({ name: 'demo', path: join(work, 'demo') })] })
 
     const listed = await h.runTool(h.runtime.masterId, 'orchestrator_projects', { keyword: '演示' }) as {
       root: string; projects: { name: string; path: string; commonDir: string; aliases?: string[]; matched: string[] }[] }
     expect(listed).toMatchObject({ root: work, generating: false })
     expect(listed.projects).toHaveLength(1)
-    expect(listed.projects[0]).toMatchObject({ name: 'demo', path: realpathSync(demo), commonDir: realpathSync(join(demo, '.git')),
+    expect(listed.projects[0]).toMatchObject({ name: 'demo', path: join(work, 'demo'), commonDir: realpathSync(join(demo, '.git')),
       aliases: ['演示'] })
     expect(listed.projects[0]!.matched).toContain('alias')
 

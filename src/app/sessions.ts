@@ -153,6 +153,19 @@ export class Sessions {
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
   }
+  /**
+   * The working directory a Session was created in, without resuming it: the live Agent's header when it runs in this process,
+   * otherwise the stored header. DSH fixes a Session's working directory at creation, so this is the fact that decides whether a
+   * Session may be reused for a directory.
+   * @param sessionId - The Session id to look up.
+   * @returns The directory, or `undefined` when the Session does not exist or records none.
+   */
+  async directory(sessionId: string): Promise<string | undefined> {
+    const live = this.ctx.agents.get(sessionId as SessionId)
+    if (live) return live.session.header.cwd
+    const stored = await this.ctx.sessionPersistence.stat(sessionId as SessionId).catch(() => undefined)
+    return stored?.header.cwd
+  }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
   async holds(sessionId: string, requestId: string): Promise<boolean> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)

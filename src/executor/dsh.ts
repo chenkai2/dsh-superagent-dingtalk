@@ -3,13 +3,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readdir, rmdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, TicketProject,
   Trigger } from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
-import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
+import { runAsWorker, sameDirectory, verifyDirectory } from '../infra/environment.ts'
 import { isChinese } from '../infra/text.ts'
 import type { Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
@@ -53,6 +53,8 @@ const SHUTDOWN_STOP_MS = 10_000
 const SWEEP_INTERVAL_MS = 6 * 3600_000
 /** How long a worker that goes on after a passing failure waits for a worker slot, or for processing to resume, between looks. */
 const SLOT_WAIT_MS = 5000
+/** How many stored Sessions one launch may step over before it accepts the id it reached: each exists only for one directory. */
+const MAX_SESSION_BUMPS = 32
 /** True when an input comes from a person (a non-context human trigger or a direct text input such as a status request). */
 const fromPerson = (input?: TicketInput): boolean => input?.kind === 'trigger' ? !!input.human && !input.context : input?.kind === 'text'
 /**
@@ -95,7 +97,7 @@ export interface ExecutorHost {
   readonly machine: Pick<Machine, 'stateDir'>
   readonly lifetime: AbortSignal
   /** Session manager for worker sessions and for relaying worker reports to the main Session. */
-  readonly sessions: Pick<Sessions, 'ensure' | 'prompt' | 'promptedId' | 'relay' | 'holds'>
+  readonly sessions: Pick<Sessions, 'ensure' | 'prompt' | 'promptedId' | 'relay' | 'holds' | 'directory'>
   closing(): boolean
   /** Whether processing is paused, which holds launches and input deliveries. */
   paused(): boolean
@@ -306,12 +308,70 @@ export class DshExecutor implements Executor {
     return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir) }
   }
   /**
+   * The Session a Ticket's worker runs in: the one its id names, unless that Session was created in another directory. DSH fixes
+   * a Session's working directory at creation, so resuming one made for a path the Ticket no longer works in would run the worker
+   * somewhere else. The directory decides, not the epoch: a Ticket that moved under a version which recorded no epoch kept its id,
+   * and only the Session's own directory can say it is out of date.
+   * @param ticket - The Ticket about to run.
+   * @returns The Ticket, with a moved epoch recorded when it needed one, and the Session id that goes with it.
+   */
+  private async sessionFor(ticket: Ticket): Promise<{ ticket: Ticket; sessionId: string }> {
+    const directory = ticket.execution?.directory
+    let current = ticket
+    let sessionId = workerSessionId(current)
+    for (let bump = 0; directory && bump < MAX_SESSION_BUMPS; bump++) {
+      const cwd = await this.host.sessions.directory(sessionId)
+      // A Session that records no directory says nothing against this one, and no Session at all is the ordinary first run.
+      if (cwd === undefined || sameDirectory(cwd, directory)) break
+      const previous = sessionId
+      current = { ...current, execution: { ...current.execution!, sessionEpoch: (current.execution?.sessionEpoch ?? 0) + 1 } }
+      this.host.store.tickets.save(current)
+      sessionId = workerSessionId(current)
+      this.host.context.logger.warn('dsh-superagent moved ticket %s to Session %s: %s was created in %s, and the ticket works in %s',
+        ticket.id, sessionId, previous, cwd, directory)
+    }
+    return { ticket: current, sessionId }
+  }
+  /**
+   * The managed directory a Ticket worked in before it moved to its Project: `<stateDir>/worktrees/<name>` under the worktrees
+   * root, which the move replaced with the Project's own `.worktrees` directory.
+   * @param ticket - The Ticket whose record names the directory it works in now.
+   * @returns The path, or `undefined` when the Ticket has no Project or still works there.
+   */
+  private legacyDirectory(ticket: Ticket): string | undefined {
+    const execution = ticket.execution
+    if (!execution?.name || !ticket.project) return undefined
+    const neutral = worktreePath(this.host.machine.stateDir, execution.name)
+    const current = [execution.directory, execution.writeRoot].filter((path): path is string => !!path)
+    return current.some(path => sameDirectory(path, neutral)) ? undefined : neutral
+  }
+  /**
+   * Clears a directory the Ticket no longer works in instead of maintaining it: only the current directory and worktree are ever
+   * created, and an empty leftover goes. One that holds work stays where it is, logged, so a leftover is visible rather than
+   * silently kept — and never mistaken for the directory the Ticket works in.
+   * @param ticket - The Ticket whose leftover directory is released.
+   */
+  private async releaseLegacy(ticket: Ticket): Promise<void> {
+    const legacy = this.legacyDirectory(ticket)
+    // Only a directory this module creates, a direct child of the worktrees root, is ever removed.
+    if (!legacy || !this.worktrees.owns(legacy) || !existsSync(legacy)) return
+    const entries = await readdir(legacy).catch(() => ['?'])
+    if (entries.length) {
+      this.host.context.logger.warn('dsh-superagent left the legacy directory %s of ticket %s in place: the ticket works in %s now, '
+        + 'and the leftover holds %d entries', legacy, ticket.id, ticket.execution?.directory ?? '', entries.length)
+      return
+    }
+    // A directory removal, not a recursive delete: work that appeared meanwhile keeps it, and the next run reports it.
+    await rmdir(legacy).catch(() => { /* Something is there now: the next run reports it as a leftover. */ })
+  }
+  /**
    * Makes sure the Ticket's directory exists before a worker Session runs in it again. A Ticket's end cleans its directory away,
    * and the Session that resumes afterwards would point at nothing: a project's worktree is rebuilt through the Worktrees' own
    * healing path, and a neutral directory is created empty. A launch needs none of this, because `prepareDirectory` runs there.
    * @throws WorkspaceError when a project's worktree cannot be rebuilt.
    */
   private async ensureDirectory(ticket: Ticket): Promise<void> {
+    await this.releaseLegacy(ticket)
     const execution = ticket.execution
     const directory = execution?.directory ?? ''
     const writeRoot = execution?.writeRoot ?? directory
@@ -336,6 +396,7 @@ export class DshExecutor implements Executor {
    * @throws PrepareFailed, with the command's output, when the prepare command fails.
    */
   private async prepareDirectory(ticket: Ticket): Promise<void> {
+    await this.releaseLegacy(ticket)
     const execution = ticket.execution
     const directory = execution?.directory ?? ''
     const writeRoot = execution?.writeRoot ?? directory
@@ -661,7 +722,9 @@ export class DshExecutor implements Executor {
     // Prepared on every launch: whether an existing directory may be used is what its identity decides, not its existence.
     await this.prepareDirectory(ticket)
     if (!current()) return
-    const sessionId = workerSessionId(ticket)
+    const session = await this.sessionFor(ticket)
+    ticket = session.ticket
+    const sessionId = session.sessionId
     const agent = await this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')
     if (!current()) return
     // The background work of the Assignment this one replaces stops first, so its end does not clear this one's message.
