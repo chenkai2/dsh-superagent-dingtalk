@@ -24,9 +24,23 @@ import { gitRunner, Worktrees, WorkspaceError } from './worktrees.ts'
 
 const now = (): string => new Date().toISOString()
 /** Returns the worker session ID (`worker-<ticketId>`) for a ticket. */
-export const workerSessionId = (ticketId: string): string => `worker-${ticketId}`
+/**
+ * The DSH Session of a Ticket's worker. It carries the Ticket's `sessionEpoch`, because DSH fixes a Session's working directory
+ * when it is created: a Session made before the directory moved would run in the old one, so a move gives the next run an id of
+ * its own rather than resuming that Session.
+ * @param ticket - The Ticket, whose execution record names the epoch.
+ * @returns The worker Session id.
+ */
+export const workerSessionId = (ticket: Pick<Ticket, 'id' | 'execution'>): string =>
+  `worker-${ticket.id}${ticket.execution?.sessionEpoch ? `-e${ticket.execution.sessionEpoch}` : ''}`
 /** Returns the ticket ID for a worker session ID (`worker-<ticketId>`), or undefined for non-worker sessions. */
-export const ticketOfSession = (sessionId: string): string | undefined => sessionId.startsWith('worker-') ? sessionId.slice('worker-'.length) : undefined
+/**
+ * The Ticket a worker Session id belongs to, without the epoch a move appended.
+ * @param sessionId - A Session id.
+ * @returns The Ticket id, or `undefined` when the Session is not a worker's.
+ */
+export const ticketOfSession = (sessionId: string): string | undefined =>
+  /^worker-(.+?)(?:-e\d+)?$/.exec(sessionId)?.[1]
 /** Maximum runtime for a workspace prepare command. */
 const PREPARE_TIMEOUT_MS = 10 * 60_000
 /** Maximum transient retry attempts for a launch or worker turn, and the initial backoff before resuming a turn. */
@@ -265,6 +279,8 @@ export class DshExecutor implements Executor {
   private readonly stopping = new Map<string, Promise<void>>()
   /** The cleanups of tickets' directories that run, by ticket, which a launch of the ticket waits for. */
   private readonly cleaning = new Map<string, Promise<void>>()
+  /** The stored Sessions' Ticket ids and directories, read before each cleanup decision (see `refreshSessions`). */
+  private sessions: { tickets: Set<string>; directories: Set<string> } | undefined
   /** The jobs workers left to a person when they handed off, by ticket, and the collecting of their ends. */
   private readonly left = new Map<string, { jobs: Set<string>; collect: AbortController }>()
   /** When a person's message typed into a worker's Session last started a turn, by ticket. */
@@ -276,7 +292,7 @@ export class DshExecutor implements Executor {
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
   constructor(private readonly host: ExecutorHost) {
     this.worktrees = new Worktrees({ stateDir: host.machine.stateDir, run: gitRunner(host.context.subprocess, host.machine.stateDir),
-      log: message => host.context.logger.warn('%s', message), kept: directory => this.sessionUses(directory) })
+      log: message => host.context.logger.warn('%s', message), kept: (directory, ticket) => this.keepDirectory(directory, ticket) })
     this.slots = new WorkerSlots(() => host.store.tickets.open().filter(ticket => this.running(ticket)).map(ticket => ticket.id),
       () => host.store.settings().executor.maxWorkers)
     // Each launch reserves a worker slot so launches run concurrently while slots are free.
@@ -412,7 +428,7 @@ export class DshExecutor implements Executor {
         const inputId = ticket?.undelivered[0]
         if (!ticket || !assignment || inputId === undefined) return
         // Waking an idle worker reserves a slot (including the extra slot reserved for human follow-ups).
-        const sessionId = workerSessionId(ticketId)
+        const sessionId = workerSessionId(ticket)
         if (!woken && !this.running(ticket)) {
           // A person's message wakes its worker ahead of new launches, in the slot kept for it.
           const person = ticket.undelivered.some(id => fromPerson(ticket.inputs.find(item => item.id === id)))
@@ -451,7 +467,7 @@ export class DshExecutor implements Executor {
     const message = inputMessage(input, trigger)
     if (message === undefined) return
     const text = message.length > ASSIGNMENT_CHARS ? JSON.stringify(capped(message, ASSIGNMENT_CHARS, inputResource(ticket.id, input.id))) : message
-    await this.host.sessions.prompt(workerSessionId(ticket.id), input.id, text, 'steer', live)
+    await this.host.sessions.prompt(workerSessionId(ticket), input.id, text, 'steer', live)
   }
   /** Formats a trigger on `ticket` for the worker, including a preview of the replied-to message when the worker has not yet seen it. */
   private async triggerCard(ticket: Ticket, triggerId: string, note?: string): Promise<object | undefined> {
@@ -471,12 +487,12 @@ export class DshExecutor implements Executor {
     const report = assignment.report
     const busy = !!assignment.deliveredAt && !!report && assignment.deliveredAt >= report.at
     const ownTurn = (report?.state === 'ready' || report?.state === 'dropped') && !busy
-    const sessionId = workerSessionId(ticket.id)
+    const sessionId = workerSessionId(ticket)
     this.host.store.afterCommit(() => {
       this.settling.get(ticket.id)?.abort()
       if (!ownTurn) this.host.context.agents.get(sessionId as SessionId)?.cancel({ kind: 'user' }, { keepInbox: false })
       // Its shell jobs and subagents stop with it, also those of a worker that ends its own turn.
-      this.stopWork(ticket.id, reason)
+      this.stopWork(ticket, reason)
       this.left.get(ticket.id)?.collect.abort(); this.left.delete(ticket.id); this.personal.delete(ticket.id)
       // The worktree goes here, outside the ending transaction: `tickets.end` runs inside it and cannot delete files, and
       // a rollback must leave the worktree the worker still has. A cleanup that fails is logged and keeps nothing waiting.
@@ -484,8 +500,8 @@ export class DshExecutor implements Executor {
     })
   }
   /** Stop what a ticket's worker runs in the background (see `stopBackground`). */
-  private stopWork(ticketId: string, reason: string, keepInbox = false): void {
-    this.track(ticketId, stopBackground(this.host.context, workerSessionId(ticketId), reason, keepInbox))
+  private stopWork(ticket: Pick<Ticket, 'id' | 'execution'>, reason: string, keepInbox = false): void {
+    this.track(ticket.id, stopBackground(this.host.context, workerSessionId(ticket), reason, keepInbox))
   }
   /** A stop of a ticket's background work, which a launch or a delivery of the ticket waits for while it runs. */
   private track(ticketId: string, stop: Promise<void>): void {
@@ -506,7 +522,7 @@ export class DshExecutor implements Executor {
   private clean(ticketId: string): void {
     const ticket = this.host.store.tickets.get(ticketId)
     if (!ticket) return
-    const work = (this.cleaning.get(ticketId) ?? Promise.resolve()).then(() => this.worktrees.release(ticket))
+    const work = (this.cleaning.get(ticketId) ?? Promise.resolve()).then(() => this.refreshSessions()).then(() => this.worktrees.release(ticket))
       .catch((error: unknown) => { this.host.context.logger.warn('dsh-superagent could not clean a ticket\'s worktree: %s', String(error)) })
     this.cleaning.set(ticketId, work)
     void work.finally(() => { if (this.cleaning.get(ticketId) === work) this.cleaning.delete(ticketId) })
@@ -523,7 +539,7 @@ export class DshExecutor implements Executor {
    */
   async shutdown(): Promise<void> {
     this.interrupt()
-    const agents = this.host.store.tickets.list().map(ticket => this.host.context.agents.get(workerSessionId(ticket.id) as SessionId))
+    const agents = this.host.store.tickets.list().map(ticket => this.host.context.agents.get(workerSessionId(ticket) as SessionId))
       .filter((agent): agent is Agent => agent !== undefined)
     const stop = async () => {
       await Promise.allSettled(agents.map(agent => stopBackground(this.host.context, agent.id, 'dsh-superagent stopped', true)))
@@ -571,7 +587,7 @@ export class DshExecutor implements Executor {
   /** Whether a ticket's worker holds a worker slot: its turn runs, or its shell jobs or subagents do after its turn ended. */
   private running(ticket: Ticket): boolean {
     if (!runningAssignment(ticket)) return false
-    return this.host.context.agents.get(workerSessionId(ticket.id) as SessionId)?.status === 'running' || this.settling.has(ticket.id)
+    return this.host.context.agents.get(workerSessionId(ticket) as SessionId)?.status === 'running' || this.settling.has(ticket.id)
   }
   /** Marks a ticket failed after its launch fails; the ticket waits until new human input or an explicit retry arrives. */
   private launchFailed(ticketId: string, assignmentId: string, error: unknown): void {
@@ -604,8 +620,15 @@ export class DshExecutor implements Executor {
     if (!this.worktrees.owns(execution.directory)) return { ticket }
     const writeRoot = worktreePath(this.host.machine.stateDir, execution.name, project)
     const moveable = await this.empty(execution.directory)
-    const next: Ticket = { ...ticket, project, execution: { ...execution, writeRoot, ...(moveable ? { directory: project.path } : {}) } }
+    // A moved directory means a Session of its own: DSH fixes a Session's working directory when it is created, so an id for the
+    // old directory would keep resuming a Session that runs where the Ticket no longer works.
+    const moved = moveable ? { directory: project.path, sessionEpoch: (execution.sessionEpoch ?? 0) + 1 } : {}
+    const next: Ticket = { ...ticket, project, execution: { ...execution, writeRoot, ...moved } }
     this.host.store.tickets.save(next)
+    // An Assignment still running in the old directory cannot go on there; the engine starts a fresh one for the new Session.
+    if (moveable) for (const assignment of next.assignments) {
+      if (assignment.state === 'running') this.host.engine.assignmentInterrupted(ticket.id, assignment.id)
+    }
     const notice = moveable
       ? `This ticket was accepted before its project was recorded. It now works in ${project.name}: its working directory is `
         + `${project.path}, which is READ-ONLY, and every write belongs in ${writeRoot}.`
@@ -638,7 +661,7 @@ export class DshExecutor implements Executor {
     // Prepared on every launch: whether an existing directory may be used is what its identity decides, not its existence.
     await this.prepareDirectory(ticket)
     if (!current()) return
-    const sessionId = workerSessionId(ticket.id)
+    const sessionId = workerSessionId(ticket)
     const agent = await this.host.sessions.ensure(sessionId, workspace, ticket.title, 'worker')
     if (!current()) return
     // The background work of the Assignment this one replaces stops first, so its end does not clear this one's message.
@@ -736,18 +759,32 @@ export class DshExecutor implements Executor {
    * while failed launches (`waitsForPerson`) wait for a person's message or a retry.
    */
   /**
-   * Whether a stored Session records `directory` as its working directory. DSH keeps Sessions after the Ticket that ran in one
-   * ends, and opening one whose directory is gone fails with the missing directory, so such a directory outlives its Ticket.
+   * Whether a stored Session still needs a directory: one of the Ticket's own, at any of its epochs, or any Session whose working
+   * directory is that path. A Ticket that completed keeps its worktree while its Session can still be opened, because resuming
+   * that Session would otherwise run in a path that is not there.
+   * @param directory - The directory a cleanup or the sweep would remove.
+   * @param ticket - The Ticket that records it, when one does.
    */
-  private async sessionUses(directory: string): Promise<boolean> {
-    const target = resolve(directory)
+  private async keepDirectory(directory: string, ticket?: Ticket): Promise<boolean> {
+    const sessions = this.sessions
+    // A Session store that was not read, or could not be, cannot prove that nothing needs the directory: it is kept.
+    if (!sessions) return true
+    if (ticket && sessions.tickets.has(ticket.id)) return true
+    return sessions.directories.has(resolve(directory))
+  }
+  /**
+   * Reads the stored Sessions' Ticket ids and working directories, once before each cleanup decision so a sweep does not read the
+   * store for every directory it judges. A store that cannot be read leaves them unknown, and then nothing is deleted.
+   */
+  private async refreshSessions(): Promise<void> {
     const stored = await this.host.context.sessionPersistence.list().catch((error: unknown) => {
-      // An unreadable Session store cannot prove that nothing points here, so the directory is kept.
-      this.host.context.logger.warn('dsh-superagent could not list stored sessions, keeping %s: %s', directory, String(error))
+      this.host.context.logger.warn('dsh-superagent could not list stored sessions: %s', String(error))
       return undefined
     })
-    if (!stored) return true
-    return stored.some(snapshot => !!snapshot.header.cwd && resolve(snapshot.header.cwd) === target)
+    this.sessions = stored ? { tickets: new Set(stored.flatMap(snapshot => {
+      const ticketId = ticketOfSession(snapshot.header.id)
+      return ticketId === undefined ? [] : [ticketId]
+    })), directories: new Set(stored.flatMap(snapshot => snapshot.header.cwd ? [resolve(snapshot.header.cwd)] : [])) } : undefined
   }
   resume(): void {
     // Launch pending tickets oldest first (in acceptance order).
@@ -756,8 +793,8 @@ export class DshExecutor implements Executor {
       if (running) {
         // A restart within this process left DSH's Sessions, jobs and subagents running: they stop first. The inbox keeps an
         // Input that was handed over but not yet taken.
-        this.host.context.agents.get(workerSessionId(ticket.id) as SessionId)?.cancel({ kind: 'user' }, { keepInbox: true })
-        this.stopWork(ticket.id, 'dsh-superagent restarted', true)
+        this.host.context.agents.get(workerSessionId(ticket) as SessionId)?.cancel({ kind: 'user' }, { keepInbox: true })
+        this.stopWork(ticket, 'dsh-superagent restarted', true)
         this.host.engine.assignmentInterrupted(ticket.id, running.id)
       }
       else if (latest?.state === 'pending' && !waitsForPerson(ticket)) this.start(ticket, latest)
@@ -787,12 +824,12 @@ export class DshExecutor implements Executor {
       if (this.host.closing()) return
       // The reader re-reads the store: the list below is a snapshot, and a ticket a person resumed after it was taken must
       // keep its worktree.
-      void this.worktrees.sweep(this.host.store.tickets.list().map(ticket => {
+      void this.refreshSessions().then(() => this.worktrees.sweep(this.host.store.tickets.list().map(ticket => {
         const directory = ticket.execution?.directory
         // The same rule as a launch: a frozen directory is never given a project, so the sweep cannot be told one either.
         const project = ticket.project ?? (directory && this.worktrees.owns(directory) ? this.host.project?.(ticket) : undefined)
         return project && project !== ticket.project ? { ...ticket, project } : ticket
-      }), undefined, id => this.host.store.tickets.get(id)).catch((error: unknown) => {
+      }), undefined, id => this.host.store.tickets.get(id))).catch((error: unknown) => {
         this.host.context.logger.warn('dsh-superagent could not sweep the worktrees: %s', String(error))
       })
       this.after(SWEEP_INTERVAL_MS, run)
@@ -826,7 +863,7 @@ export class DshExecutor implements Executor {
       if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId) { this.resuming.delete(assignmentId); return }
       // Wait while processing is paused or no wake slot is free.
       if (this.host.paused()) { this.after(SLOT_WAIT_MS, go); return }
-      const sessionId = workerSessionId(ticketId)
+      const sessionId = workerSessionId(ticket)
       const waking = !this.running(ticket)
       try { if (waking) this.slots.reserve(ticketId, 'wake') } catch (failure) {
         if (!(failure instanceof Later)) throw failure
@@ -908,7 +945,7 @@ export class DshExecutor implements Executor {
     if (!quiet) {
       // Its shell jobs that ran past the limit are killed, which it is told at its next turn; its subagents, whose stop would
       // wake it, go on.
-      const sessionId = workerSessionId(ticket.id), minutes = BACKGROUND_LIMIT_MS / 60_000
+      const sessionId = workerSessionId(ticket), minutes = BACKGROUND_LIMIT_MS / 60_000
       const jobs = runningJobs(this.host.context, sessionId, left).map(job => job.name)
       if (jobs.length) {
         void this.background(killJobs(this.host.context, sessionId, 'The job ran past its limit', left))

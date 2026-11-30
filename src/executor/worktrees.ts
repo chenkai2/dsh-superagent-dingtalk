@@ -67,10 +67,10 @@ export interface WorktreeHost {
   /** Records a cleanup that failed without failing the ticket; the Executor passes its logger. */
   log?: (message: string) => void
   /**
-   * Whether something still works in a directory, such as a stored Session that would be opened with it as its working
-   * directory. A directory that answers yes is never deleted: the record that points there outlives the Ticket.
+   * Whether something still works in a directory, such as a stored Session of the Ticket that records it, or a Session whose
+   * working directory is that path. A directory that answers yes is never deleted: the record that points there outlives it.
    */
-  kept?: (directory: string) => Promise<boolean>
+  kept?: (directory: string, ticket?: Ticket) => Promise<boolean>
 }
 
 /** A path with the symlinks git resolves, so a root reached through one compares equal; the literal path when neither it nor
@@ -255,8 +255,8 @@ export class Worktrees {
     const directory = ticket.execution?.writeRoot ?? ticket.execution?.directory
     if (!directory || !this.owns(directory, ticket.project)) return
     if (!await this.exists(directory) || !await this.expired(ticket, directory, now)) return
-    // A Session still records this directory as its working directory: deleting it would leave that Session unable to open.
-    if (await this.host.kept?.(directory)) return
+    // A stored Session still belongs to this Ticket or works in this directory: deleting it would leave that Session unopenable.
+    if (await this.host.kept?.(directory, ticket)) return
     await this.remove(directory, ticket.project).catch((error: unknown) => { this.fail(directory, error) })
   }
 
@@ -278,10 +278,11 @@ export class Worktrees {
       const directory = ticket.execution?.writeRoot ?? ticket.execution?.directory
       if (directory && this.owns(directory, ticket.project)) owned.set(resolve(directory), ticket)
     }
-    const drop = async (directory: string, project?: TicketProject): Promise<void> => {
+    const drop = async (directory: string, project?: TicketProject, owner?: Ticket): Promise<void> => {
       try {
-        // Whatever the expiry says, a directory a stored Session works in stays: the sweep must not make a Session unopenable.
-        if (await this.host.kept?.(directory)) return
+        // Whatever the expiry says, a directory a stored Session belongs to or works in stays: the sweep must not make a
+        // Session unopenable.
+        if (await this.host.kept?.(directory, owner)) return
         // An orphan still has a registration, and a plain removal leaves it: the path then cannot be added again. The
         // directory itself says which repository to ask, when no ticket does.
         if (await this.remove(directory, project ?? await this.projectAt(directory))) removed.add(directory)
@@ -295,7 +296,7 @@ export class Worktrees {
       const directory = join(root, name)
       const owner = owned.get(resolve(directory))
       if (owner && (!same(owner) || !await this.expired(owner, directory, now))) continue
-      await drop(directory, owner?.project)
+      await drop(directory, owner?.project, owner)
     }
     // A project's own `.worktrees` directory: the directories and registrations directly inside it, and nothing else, so a
     // project's main copy and every directory beside it stay the operator's. A directory whose registration is gone is still
@@ -318,7 +319,7 @@ export class Worktrees {
           if (!oneBelow(projectRoot, path) || !await this.exists(path)) continue
           const owner = owned.get(resolve(path))
           if (owner && (!same(owner) || !await this.expired(owner, path, now))) continue
-          await drop(path, project)
+          await drop(path, project, owner)
         }
       } catch (error) { failed.push(this.fail(project.path, error)) }
     }

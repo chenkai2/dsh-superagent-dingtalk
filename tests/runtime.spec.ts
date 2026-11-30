@@ -2257,7 +2257,7 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
    * A Ticket from before projects were recorded: accepted while no index existed, so it records no project and works in a
    * neutral directory under the state root, and its worker reported it done.
    */
-  const legacyTicket = async (id: string, text: string, extra?: { file?: string }) => {
+  const legacyTicket = async (id: string, text: string, extra?: { file?: string; end?: boolean }) => {
     const trigger = feishu(id, text)
     await receive(trigger)
     const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy', acknowledgement: '收到。' })
@@ -2268,7 +2268,7 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     if (extra?.file) writeFileSync(join(neutral, extra.file), 'left behind\n')
     const { writeRoot: _writeRoot, ...execution } = accepted.execution!
     runtime.store.tickets.save({ ...accepted, execution })
-    await runTool(`worker-${accepted.id}`, 'orchestrator_report', { state: 'ready', summary: 'done' })
+    if (extra?.end !== false) await runTool(`worker-${accepted.id}`, 'orchestrator_report', { state: 'ready', summary: 'done' })
     return { ticket: runtime.store.tickets.get(accepted.id)!, neutral }
   }
   /** The next person's message on the Ticket's Thread wakes it, which is where an unrecorded project is resolved. */
@@ -2292,6 +2292,75 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     expect(woken.execution!.directory).toBe(projectPath())
     expect(woken.execution!.writeRoot).toBe(join(projectPath(), '.worktrees', name))
     expect(woken.execution!.directory).not.toBe(ticket.execution!.directory)
+  })
+
+  it('keeps a completed project Ticket\'s worktree while its Session can still be opened', async () => {
+    index()
+    // A Ticket that worked in a project worktree, and ended: its worker Session works in the project root, so nothing about the
+    // worktree's own path ties the two together — only the Session belonging to this Ticket protects it.
+    const { ticket } = await acceptedTicket()
+    await runtime.idle()
+    const writeRoot = join(projectPath(), '.worktrees', ticket.execution!.name)
+    mkdirSync(writeRoot, { recursive: true })
+    const stored = runtime.store.tickets.get(ticket.id)!
+    runtime.store.tickets.save({ ...stored, project: { name: 'widgets', path: projectPath(), commonDir: join(projectPath(), '.git'), basis: 'named' },
+      execution: { ...stored.execution!, writeRoot, directory: projectPath() },
+      ended: { at: new Date().toISOString(), by: 'executor', outcome: 'completed' } })
+    answers[`git -C ${projectPath()} worktree list --porcelain`] = `worktree ${writeRoot}\n\nworktree ${projectPath()}\n`
+    const sweep = vi.spyOn(Worktrees.prototype, 'sweep')
+    const calls = sweep.mock.calls.length
+    runtime.executor.resume()
+    await vi.waitFor(() => expect(sweep.mock.calls.length).toBeGreaterThan(calls), { timeout: 5000 })
+    expect((await sweep.mock.results.at(-1)!.value as { removed: string[] }).removed).not.toContain(writeRoot)
+    expect(existsSync(writeRoot)).toBe(true)
+    // A person's next message wakes it: the Session and its code are both still there.
+    gitAnswers(writeRoot)
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    await receive(feishu('76', '再看一下', { root_id: 'om_1' }))
+    await runtime.idle()
+    const woken = runtime.store.tickets.get(ticket.id)!
+    expect(woken.ended).toBeUndefined()
+    expect(woken.assignments.at(-1)!.report?.state).not.toBe('failed')
+    expect(existsSync(writeRoot)).toBe(true)
+  })
+
+  it('starts a Session of its own when a woken Ticket moves to its project', async () => {
+    const { ticket } = await legacyTicket('70', '@bot 小部件 的按钮文案改一下')
+    index()
+    const name = ticket.execution!.name
+    gitAnswers(join(projectPath(), '.worktrees', name))
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    const oldSession = `worker-${ticket.id}`
+    expect(agents.get(oldSession)!.cwd).toBe(ticket.execution!.directory)
+    const woken = await wake('71')
+    expect(woken.execution!.directory).toBe(projectPath())
+    expect(woken.execution!.sessionEpoch).toBe(1)
+    // A Session created in the new directory, because DSH fixes a Session's working directory when it is created: resuming the
+    // old one would run in the path the Ticket left. The old Session stays as it was, so it can still be opened.
+    expect(agents.get(`${oldSession}-e1`)!.cwd).toBe(projectPath())
+    expect(agents.get(oldSession)!.cwd).toBe(ticket.execution!.directory)
+  })
+
+  it('ends a running Assignment when the move gives the Ticket a new Session directory', async () => {
+    const { ticket } = await legacyTicket('72', '@bot 小部件 的按钮文案改一下', { end: false })
+    index()
+    const name = ticket.execution!.name
+    gitAnswers(join(projectPath(), '.worktrees', name))
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    const stored = runtime.store.tickets.get(ticket.id)!
+    const at = new Date().toISOString()
+    runtime.store.tickets.save({ ...stored, assignments: [...stored.assignments,
+      { id: 'runner', state: 'running' as const, createdAt: at, startedAt: at },
+      { id: 'next', state: 'pending' as const, createdAt: at }] })
+    runtime.executor.start(runtime.store.tickets.get(ticket.id)!, runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!)
+    await runtime.idle()
+    const after = runtime.store.tickets.get(ticket.id)!
+    expect(after.execution!.directory).toBe(projectPath())
+    // An Assignment whose Session worked in the old directory cannot go on there.
+    expect(after.assignments.find(assignment => assignment.id === 'runner')!.state).toBe('ended')
   })
 
   it('leaves a Ticket\'s old directory alone when it holds work, and says where the code is', async () => {
@@ -2416,7 +2485,8 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     await runtime.idle()
     const spy = vi.spyOn(Worktrees.prototype, 'sweep')
     runtime.executor.resume()
-    expect(spy).toHaveBeenCalled()
+    // The sweep reads the stored Sessions first, so it starts a moment after the resume.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 5000 })
     const current = spy.mock.calls.at(-1)![2] as ((id: string) => { ended?: unknown } | undefined) | undefined
     expect(typeof current).toBe('function')
     // The reader sees the store as it is now, not the list the sweep started from.
