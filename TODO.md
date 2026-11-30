@@ -54,15 +54,20 @@
 worker 系统提示里出现过「MCP resource servers … list_mcp_resources」与 `mcp__github__*`，
 而它的工具集里没有这些。挂载能力补齐后应复查该段落是否名副其实。
 
-## P0 — 项目感知执行（docs/009，0.0.37）
+## 已完成 — 项目感知执行（docs/009，0.0.38–0.0.42 全部落地并真机验证）
 
-- **合并后必须接线的一处（否则 §7.1 闭环断掉）**：#5 的 `ProjectIndexOptions.learned` 是可选注入、生产装配点没人传；
+**2026-11-30 真机验收通过**：一条群消息 → 一次执行 → 认对项目 → 会话在项目根 → 写入在该项目
+`.worktrees/` → 旧中立目录不被重建 → 跑完工作树保留 → 路径与配置写法一致；设置页有文件夹选择器。
+
+下面两条接缝已随 #10/#12/#14/#16 收口，保留记录备查。
+
+- ~~**合并后必须接线的一处**~~（已接：`readLearnedProjects` 注入 `ProjectIndex`）：#5 的 `ProjectIndexOptions.learned` 是可选注入、生产装配点没人传；
   #7 提供 `readLearnedProjects()`。两条合并后要在 Runtime 组装 `ProjectIndex` 处注入 adapter，否则人工纠正学到的别名永远不生效。
-- **#7 的「唯一项目才执行」暂用子串校验**（索引不在它的分支上）。#5 合入后改成调用 `resolveProject`，让 `basis` 与别名解析统一。
+- ~~**#7 的「唯一项目才执行」暂用子串校验**~~（已改：`resolveProject` 唯一解析点）（索引不在它的分支上）。#5 合入后改成调用 `resolveProject`，让 `basis` 与别名解析统一。
   接上 resolver 时**必须一次性清理已写错的别名行**（短语不是项目名、或恰好遮蔽了更长的项目名，例如 `shop` 盖住 `shop-uni`），
   并同步删掉 `project-corrected` marker，否则同一条消息无法重新教一遍。同一处把 `recordedProject` 的鸭子类型读法
   （`'project' in ticket`）换成 `Ticket.project` 的字段读法。
-- 面板卡片尚不渲染 `projectCorrections`（`src/app/cards.ts` 不在 #7 文件域），歧义目前只体现在工具结果与库里。
+- ~~面板卡片尚不渲染 `projectCorrections`~~（已补 `ticketSummary` 投影）（`src/app/cards.ts` 不在 #7 文件域），歧义目前只体现在工具结果与库里。
 
 ## 已知边界（接受，不再当缺陷）
 
