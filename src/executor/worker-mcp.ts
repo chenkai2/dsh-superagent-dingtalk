@@ -4,6 +4,9 @@
  * credential. A mount that fails is recorded for the panel instead of only reaching the log.
  * @module dsh-superagent/worker-mcp
  */
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import { apply as mountMcpClient, Config as McpClientConfig } from '@deepseek-ai/dsh-mcp-client'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -74,18 +77,34 @@ function reporter(ctx: Context, kind: 'plugin' | 'mcp', name: string) {
 }
 
 /**
+ * Where the profile keeps one plugin, as a URL this module can import.
+ *
+ * The bare package name a setting holds is resolved by the profile's own `require`, because the profile is where the
+ * plugin is installed: a `link:` install runs this module from its checkout, whose `node_modules` holds none of the
+ * profile's plugins, so resolving from here mounts nothing.
+ * @param moduleName The package name the settings name.
+ * @param profile The profile that serves this worker; see {@link resolveInstalledProfile}.
+ * @returns The plugin's entry file, as a URL a dynamic import accepts.
+ */
+function pluginEntry(moduleName: string, profile: ProfileResolution): string {
+  if (!profile.dir) throw new Error(`${profile.problem}, so ${moduleName} cannot be resolved`)
+  return pathToFileURL(createRequire(join(profile.dir, 'package.json')).resolve(moduleName)).href
+}
+
+/**
  * Mount one plugin into the starting Agent, recording why it could not when it could not. An import failure and a plugin
  * that refuses to apply are different facts: the first says the profile does not install it, the second that it ran and
  * refused.
  */
-async function mountPlugin(ctx: Context, agent: { ctx: Context }, moduleName: string): Promise<void> {
+async function mountPlugin(ctx: Context, agent: { ctx: Context }, moduleName: string, profile: ProfileResolution): Promise<void> {
   const fail = reporter(ctx, 'plugin', moduleName)
   let loaded: unknown
   try {
-    // Resolution walks up from this package into the profile, which is where the plugin is installed.
-    loaded = await import(moduleName)
+    loaded = await import(pluginEntry(moduleName, profile))
   } catch (error) {
-    fail('not-installed', String(error))
+    // A package the profile does not install and a profile that cannot be named are different facts for a person: the
+    // first is a name to correct, the second is an installation whose profile has to be found.
+    fail(profile.dir ? 'not-installed' : 'profile-unknown', String(error))
     return
   }
   try {
@@ -158,7 +177,7 @@ export function apply(ctx: Context): void {
     // profile: neither case lets this file's own location answer the question.
     const profile = resolveInstalledProfile()
     if (profile.why) ctx.logger.info('superagent worker profile: %s', profile.why)
-    for (const moduleName of selection.plugins()) await mountPlugin(ctx, agent, moduleName)
+    for (const moduleName of selection.plugins()) await mountPlugin(ctx, agent, moduleName, profile)
     const composition = profileMcpServers(profile.dir)
     // A profile that cannot be named at all is a failure to report, not one to describe as a composition that has no rows.
     const problem = profile.dir ? composition.problem : profile.problem ?? composition.problem

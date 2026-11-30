@@ -455,6 +455,7 @@ const TEXT = {
   'mountFailure.not-configured': ['profile 已经不再配置这个名字', 'the profile no longer configures this name'],
   'mountFailure.refused': ['挂载时被拒绝', 'mounting was refused'],
   'mountFailure.profile-unreadable': ['读不到 profile 的组合文件', 'the profile composition could not be read'],
+  'mountFailure.profile-unknown': ['找不到它所属的 profile，插件无处解析', 'the profile it belongs to could not be found, so the plugin resolves nowhere'],
   'mountFailure.command-missing': ['命令不在 Host 的 PATH 上，服务起不来', 'the command is not on the Host\'s PATH, so the server cannot start'],
   'mountFailure.unavailable': ['挂上了但没连上，或没有注册任何工具', 'it mounted but did not connect or registered no tools'],
   mountFailureAttempts: ['已失败 {count} 次', 'failed {count} times'],

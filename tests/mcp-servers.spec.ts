@@ -3,7 +3,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -156,11 +156,13 @@ function workerProfile(servers: { name: string; row?: string }[] = []): { home: 
   return { home, dir }
 }
 
-/** A module a worker preset can mount, written where the dynamic import in the plugin will find it. */
-function modulePlugin(): string {
-  const file = join(mkdtempSync(join(tmpdir(), 'dsh-worker-plugin-')), 'plugin.mjs')
-  writeFileSync(file, 'export default function plugin() { return undefined }\n')
-  return pathToFileURL(file).href
+/** Install a plugin into a profile, as the profile's own package manager would, and return the name settings use. */
+function modulePlugin(profileDir: string, name = 'dsh-fake-plugin'): string {
+  const dir = join(profileDir, 'node_modules', ...name.split('/'))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', type: 'module', main: './index.mjs' }))
+  writeFileSync(join(dir, 'index.mjs'), 'export default function plugin() { return undefined }\n')
+  return name
 }
 
 interface AgentOptions {
@@ -213,20 +215,21 @@ const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0)
 async function start(selection: WorkerMcpSelection, agent: { ctx: Context }) {
   const created: ((payload: { agent: { ctx: Context } }) => unknown)[] = []
   const warn = vi.fn()
-  applyWorkerMcp({ superagentWorkerMcp: selection, logger: { warn },
+  const info = vi.fn()
+  applyWorkerMcp({ superagentWorkerMcp: selection, logger: { warn, info },
     on: (_event: string, listener: (payload: { agent: { ctx: Context } }) => unknown) => { created.push(listener); return () => {} },
   } as unknown as Context)
   for (const listener of created) await listener({ agent })
   await flush()
-  return { warn }
+  return { warn, info }
 }
 
 const selection = (enabled: string[], plugins: string[]): WorkerMcpSelection => ({ enabled: () => enabled, plugins: () => plugins })
 
 it('mounts the plugins and servers the settings name, and forgets an earlier failure once one mounts', async () => {
-  workerProfile([{ name: 'dbx' }])
+  const { dir } = workerProfile([{ name: 'dbx' }])
   const agent = recordingAgent({ tools: ['mcp__dbx__query', 'bash'] })
-  const plugin = modulePlugin()
+  const plugin = modulePlugin(dir)
   // An earlier attempt failed; the panel must stop reporting a mount that now works.
   recordWorkerMountFailure('plugin', plugin, 'not-installed', 'Cannot find package')
   recordWorkerMountFailure('mcp', 'dbx', 'not-configured', 'the profile no longer configures dbx')
@@ -331,16 +334,46 @@ it('names no profile, and says which package it could not place, when none of th
   expect(resolution.problem).toContain(join(home, 'profiles'))
 })
 
-it('reports a plugin this profile does not install, and still mounts the others', async () => {
-  workerProfile()
+it('imports a plugin from the profile that installs it, not from where this package runs', async () => {
+  // A `link:` install runs this package from its checkout, whose own `node_modules` holds none of the profile's plugins.
+  // The control below is that same import resolved from here: it finds nothing, which is the failure being fixed.
+  const { dir } = workerProfile()
+  const name = modulePlugin(dir, 'dsh-plugin-only-in-the-profile')
+  await expect(import(name)).rejects.toThrow()
   const agent = recordingAgent()
-  const installed = modulePlugin()
+  await start(selection([], [name]), agent)
+  expect(agent.plugins).toHaveLength(1)
+  expect(agent.plugins[0]!.plugin).toBeTypeOf('function')
+  expect(workerMountFailures()).toEqual([])
+})
+
+it('reports a plugin this profile does not install, naming the package, and still mounts the others', async () => {
+  const { dir } = workerProfile()
+  const agent = recordingAgent()
+  const installed = modulePlugin(dir)
   const { warn } = await start(selection([], ['@acme/not-installed-here', installed]), agent)
   expect(agent.plugins).toHaveLength(1)
   // A mounted plugin is not a mounted server: the resource section still describes tools this worker does not have.
   expect(agent.sections.map(section => section.name)).toContain('mcp-resource-servers')
   expect(workerMountFailures()).toMatchObject([{ kind: 'plugin', name: '@acme/not-installed-here', code: 'not-installed', attempts: 1 }])
+  // The reason a person reads carries the name, so it is not a stack trace without a subject.
+  expect(workerMountFailures()[0]!.reason).toContain('@acme/not-installed-here')
   expect(warn).toHaveBeenCalledOnce()
+})
+
+it('says which profile it could not find when this module runs outside every profile', async () => {
+  // No profile to resolve from is not a missing plugin: the row has to name the package whose profile is missing, because
+  // that is what a person fixes, and a module-resolution error would send them looking in the wrong place.
+  vi.stubEnv('DSH_PROFILE_DIR', '')
+  vi.stubEnv('DSH_HOME', fakeHome([]))
+  const agent = recordingAgent()
+  await start(selection(['dbx'], ['@acme/nothing']), agent)
+  expect(agent.plugins).toEqual([])
+  expect(workerMountFailures().find(failure => failure.kind === 'plugin')).toMatchObject({ name: '@acme/nothing', code: 'profile-unknown' })
+  expect(workerMountFailures().find(failure => failure.kind === 'plugin')!.reason)
+    .toContain('@chenkai114/dsh-superagent-dingtalk')
+  // The servers come from that same profile, so they fail with the same sentence instead of quoting a parse of nothing.
+  expect(workerMountFailures().find(failure => failure.kind === 'mcp')).toMatchObject({ name: 'dbx', code: 'profile-unreadable' })
 })
 
 it('reports a server the profile no longer configures, and one whose row the client refuses', async () => {

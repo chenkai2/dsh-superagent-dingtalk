@@ -40,7 +40,7 @@ const SELF = '@chenkai114/dsh-superagent-dingtalk'
 
 /** Why a capability an Executor Session asked for did not mount, as the panel words it in both languages. */
 export type WorkerMountFailureCode = 'not-installed' | 'not-configured' | 'refused' | 'profile-unreadable'
-  | 'command-missing' | 'unavailable'
+  | 'profile-unknown' | 'command-missing' | 'unavailable'
 
 /** One plugin or MCP server an Executor Session asked for and did not get. */
 export interface WorkerMountFailure {
