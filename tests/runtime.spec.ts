@@ -2397,7 +2397,6 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     expect({ project: after.project, execution: after.execution }).toEqual({ project: before.project, execution: before.execution })
   })
 
-
   /**
    * A Ticket whose directory moved to its Project under a version that recorded no `sessionEpoch`: the record already names the
    * Project and the directory is the main copy, while the Session it still has was created in the neutral directory it worked in
