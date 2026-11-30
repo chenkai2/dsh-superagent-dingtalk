@@ -18,7 +18,7 @@ import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/policy.ts'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind, pollRound } from '../src/sources/github.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
@@ -42,7 +42,9 @@ let context: Context
 const viewsOf = (value: Runtime) => ({ store: value.store, sources: value.sources, links: value.links() })
 const overviewOf = (value: Runtime) => overview(viewsOf(value), value.health, policyVersion(value.store.settings()), executorLoad(value.store, value.executor.activeCount()), value.setupProblem ?? value.feishuProblem)
 let directory: string
-let controller: { create: ReturnType<typeof vi.fn>; selectModel: ReturnType<typeof vi.fn>; resolveAgent: ReturnType<typeof vi.fn>; rename: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn>; inspect: ReturnType<typeof vi.fn> }
+/** One Session the fake controller creates, as `Sessions.ensure` asks for it: the workspace id is the Session's directory. */
+type CreateSession = (request: { sessionId: string; workspaceId?: string; agentPreset?: string }) => Promise<void>
+let controller: { create: ReturnType<typeof vi.fn<CreateSession>>; selectModel: ReturnType<typeof vi.fn>; resolveAgent: ReturnType<typeof vi.fn>; rename: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn>; inspect: ReturnType<typeof vi.fn> }
 type RegisteredTool = { name: string; output: { render: (args: unknown, result: unknown) => unknown }; execute: (args: unknown, execution: { signal: AbortSignal }) => Promise<unknown> }
 let tools: Map<string, Map<string, RegisteredTool>>
 type Section = { name: string; text: (context: { signal?: AbortSignal }) => string; interpolate?: boolean }
@@ -207,7 +209,7 @@ beforeEach(async () => {
         deliveries({ sessionId, mode, id: message.id, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
         agents.get(sessionId)!.status = 'running'
       })
-      agents.set(sessionId, { id: sessionId, ...(cwd ? { cwd } : {}), ctx: agentCtx, inbox, followup: deliver('queue'), steer: deliver('steer'), status: 'idle', inject: vi.fn(), session: { id: sessionId, header: { agentPreset }, snapshotEvents: () => modelEvents, requestHeader: () => undefined, append: vi.fn((type: string, data: unknown) => { modelEvents.push({ type, data }) }) }, cancel: vi.fn(), whenIdle: async () => {} } as never)
+      agents.set(sessionId, { id: sessionId, ...(cwd ? { cwd } : {}), ctx: agentCtx, inbox, followup: deliver('queue'), steer: deliver('steer'), status: 'idle', inject: vi.fn(), session: { id: sessionId, header: { agentPreset, ...(cwd ? { cwd } : {}) }, snapshotEvents: () => modelEvents, requestHeader: () => undefined, append: vi.fn((type: string, data: unknown) => { modelEvents.push({ type, data }) }) }, cancel: vi.fn(), whenIdle: async () => {} } as never)
       bindScopeParent(agents.get(sessionId)!, preset)
     }),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(async id => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }), rename: vi.fn(async () => {}),
@@ -216,7 +218,8 @@ beforeEach(async () => {
   }
   jobs = jobRegistry()
   services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })),
-      list: vi.fn(async () => [...agents.values()].map(agent => ({ header: { id: agent.id, ...(agent.cwd ? { cwd: agent.cwd } : {}) }, revision: 0 }))) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
+      list: vi.fn(async () => [...agents.values()].map(agent => ({ header: { id: agent.id, ...(agent.cwd ? { cwd: agent.cwd } : {}) }, revision: 0 }))),
+      stat: vi.fn(async (id: string) => agents.has(id) ? { header: { id, ...(agents.get(id)!.cwd ? { cwd: agents.get(id)!.cwd } : {}) }, revision: 0 } : undefined) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT(), OTHER(), BOT()]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store); store.close()
@@ -2392,6 +2395,124 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     await runtime.idle()
     const after = runtime.store.tickets.get(accepted.id)!
     expect({ project: after.project, execution: after.execution }).toEqual({ project: before.project, execution: before.execution })
+  })
+
+
+  /**
+   * A Ticket whose directory moved to its Project under a version that recorded no `sessionEpoch`: the record already names the
+   * Project and the directory is the main copy, while the Session it still has was created in the neutral directory it worked in
+   * before, under the id the Ticket computes to this day.
+   */
+  const staleTicket = async (id: string) => {
+    index()
+    const trigger = feishu(id, '@bot 小部件 的按钮文案改一下')
+    await receive(trigger)
+    const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy',
+      acknowledgement: '收到。', project: 'widgets' })
+    const ticket = runtime.store.tickets.get((result.ticket as { ticket_id: string }).ticket_id)!
+    const sessionId = `worker-${ticket.id}`
+    const legacy = join(directory, 'worktrees', ticket.execution!.name)
+    mkdirSync(legacy, { recursive: true })
+    agents.delete(sessionId)
+    await controller.create({ sessionId, workspaceId: legacy })
+    gitAnswers(join(projectPath(), '.worktrees', ticket.execution!.name))
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    return { ticket, sessionId, legacy }
+  }
+  /** Runs one more Assignment of a Ticket, as a retry or a person's message would, and returns it as it then stands. */
+  const runAgain = async (ticket: { id: string }, id: string) => {
+    const stored = runtime.store.tickets.get(ticket.id)!
+    const at = new Date().toISOString()
+    runtime.store.tickets.save({ ...stored, assignments: [...stored.assignments, { id, state: 'pending' as const, createdAt: at }] })
+    const saved = runtime.store.tickets.get(ticket.id)!
+    runtime.executor.start(saved, saved.assignments.at(-1)!)
+    await runtime.idle()
+    return runtime.store.tickets.get(ticket.id)!
+  }
+
+  it('gives a Ticket that moved under an earlier version a Session of its own, judged by its directory', async () => {
+    const { ticket, sessionId, legacy } = await staleTicket('80')
+    expect(agents.get(sessionId)!.cwd).toBe(legacy)
+    const after = await runAgain(ticket, 'follow-up')
+    // The id never changed for that version, so the Session's own directory is the only thing that says it was created for the
+    // path the Ticket left: the run gets a Session of its own, and the old one is left as it was.
+    expect(after.execution!.sessionEpoch).toBe(1)
+    expect(agents.get(`${sessionId}-e1`)!.cwd).toBe(projectPath())
+    expect(agents.get(sessionId)!.cwd).toBe(legacy)
+    expect(relays(`${sessionId}-e1`).length).toBeGreaterThan(0)
+    expect(relays(sessionId)).toEqual([])
+  })
+
+  it('clears the managed directory a Ticket no longer works in instead of restoring it', async () => {
+    const { ticket, sessionId, legacy } = await staleTicket('81')
+    expect(existsSync(legacy)).toBe(true)
+    const after = await runAgain(ticket, 'after-move')
+    // The neutral directory was a leftover of the move, not the Ticket's directory: nothing is created there, and an empty one
+    // is cleared rather than kept for a Session to come back to.
+    expect(after.execution!.directory).toBe(projectPath())
+    expect(existsSync(legacy)).toBe(false)
+    expect(agents.get(`${sessionId}-e1`)!.cwd).toBe(projectPath())
+    // A later run finds nothing to clear and creates nothing there either.
+    await runAgain(ticket, 'second-follow-up')
+    expect(existsSync(legacy)).toBe(false)
+  })
+
+  it('keeps the managed directory a Ticket no longer works in when it holds work, and says it is a leftover', async () => {
+    const { ticket, legacy } = await staleTicket('82')
+    writeFileSync(join(legacy, 'notes.md'), 'left behind\n')
+    const warn = vi.spyOn(context.logger, 'warn')
+    await runAgain(ticket, 'keep-leftover')
+    expect(existsSync(join(legacy, 'notes.md'))).toBe(true)
+    expect(warn.mock.calls.some(([message, ...rest]) => String(message).includes('legacy directory')
+      && [message, ...rest].some(value => String(value).includes(legacy)))).toBe(true)
+  })
+
+  it('reuses the Session of a Ticket whose directory it was created in', async () => {
+    index()
+    const trigger = feishu('83', '@bot 小部件 的按钮文案改一下')
+    await receive(trigger)
+    const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy',
+      acknowledgement: '收到。', project: 'widgets' })
+    const accepted = runtime.store.tickets.get((result.ticket as { ticket_id: string }).ticket_id)!
+    const sessionId = `worker-${accepted.id}`
+    gitAnswers(join(projectPath(), '.worktrees', accepted.execution!.name))
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    await runAgain(accepted, 'first-launch')
+    expect(agents.get(sessionId)!.cwd).toBe(projectPath())
+    deliveries.mockClear()
+    const after = await runAgain(accepted, 'second-launch')
+    // A Session created in the Ticket's own directory is resumable: no epoch move, and no second Session.
+    expect(agents.get(sessionId)!.cwd).toBe(projectPath())
+    expect(agents.has(`${sessionId}-e1`)).toBe(false)
+    expect(after.execution!.sessionEpoch).toBeUndefined()
+    expect(relays(sessionId).length).toBeGreaterThan(0)
+  })
+
+
+  it('records the project, the Session directory and the worktree in the configured root\'s spelling', async () => {
+    // The root reaches the same directory through a symlink, as `/data1` does on the operator's machine: one place, two
+    // strings, and only one of them is what the operator configured.
+    const real = join(directory, 'real-work')
+    mkdirSync(join(real, 'widgets'), { recursive: true })
+    const aliased = join(directory, 'work-alias')
+    symlinkSync(real, aliased)
+    const project = join(aliased, 'widgets')
+    writeFileSync(join(directory, 'projects.json'), JSON.stringify({ generatedAt: new Date().toISOString(), root: aliased, skipped: [],
+      projects: [{ name: 'widgets', path: project, commonDir: join(realpathSync(join(real, 'widgets')), '.git'), head: 'head-1', branch: 'master' }] }))
+    installProjectIndex(context, new ProjectIndex({ stateDir: directory, root: () => aliased }))
+    const trigger = feishu('84', '@bot 小部件 的按钮文案改一下')
+    await receive(trigger)
+    const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy',
+      acknowledgement: '收到。', project: 'widgets' })
+    const ticket = runtime.store.tickets.get((result.ticket as { ticket_id: string }).ticket_id)!
+    // Every recorded path is built from the root spelling, never from a resolved one, so the Session's directory and the
+    // worktree the worker is told about are strings the operator recognizes.
+    expect(ticket.project!.path).toBe(project)
+    expect(ticket.execution!.directory).toBe(project)
+    expect(ticket.execution!.writeRoot).toBe(join(project, '.worktrees', ticket.execution!.name))
+    expect(ticket.execution!.writeRoot!.startsWith(aliased)).toBe(true)
   })
 
   it('rebuilds a project worktree the cleanup removed before resuming its worker', async () => {
