@@ -206,11 +206,12 @@ function FolderPicker({ value, onPick }: { value: string; onPick: (path: string)
           <Button variant="ghost" size="sm" icon={<Icon name="chevron-up" size={14} />} disabled={!view?.parent}
             onClick={() => setAsked(view?.parent ?? undefined)}>{t('folderPickerUp')}</Button>
         </div>
-        {listing.loading ? <p className="dt-hint">{t('loading')}</p>
-          : listing.error ? <p className="dt-error" role="alert">{t('folderPickerFailed', { detail: errorText(listing.error) })}</p>
-          : view?.problem ? <p className="dt-error" role="alert">{t('folderPickerProblem', { detail: view.problem })}</p>
-          : view && view.entries.length === 0 ? <p className="dt-hint">{t('folderPickerEmpty')}</p>
-          : <ul className="dt-folder-entries">{view?.entries.map(entry => <li key={entry.path}>
+        {listing.error ? <p className="dt-error" role="alert">{t('folderPickerFailed', { detail: errorText(listing.error) })}</p>
+          // Before the first answer there is nothing to list yet, which must read as loading rather than as an empty folder.
+          : listing.loading || !view ? <p className="dt-hint">{t('loading')}</p>
+          : view.problem ? <p className="dt-error" role="alert">{t('folderPickerProblem', { detail: view.problem })}</p>
+          : view.entries.length === 0 ? <p className="dt-hint">{t('folderPickerEmpty')}</p>
+          : <ul className="dt-folder-entries">{view.entries.map(entry => <li key={entry.path}>
             <button type="button" className="dt-folder-entry" onClick={() => setAsked(entry.path)}>
               <Icon name="folder" size={14} /><span className="dt-folder-name">{entry.name}</span>
             </button>
