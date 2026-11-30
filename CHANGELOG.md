@@ -7,6 +7,12 @@ so a version here without a link is one whose release was superseded before publ
 
 ### Fixed
 
+- **发布流水线被一条随时间腐烂的测试挡住**：`panel-settings.spec.tsx` 的夹具把挂载失败时间写死成 11/26，
+  而界面在超过阈值后把相对时间（「3 小时前」）改渲染成绝对日期（「11月26日 15:00」），断言要求「…前」，
+  于是从发布当天起每天都失败。夹具改成相对当前时间（两小时前），断言不变——断言放宽等于放过时间显示坏掉。
+
+    ### Fixed
+
 - **Session 指向已被清理的目录**：工单结束清理掉目录后，任何恢复该 Session 的动作（GUI、启动恢复、resume）都会报
   `working-directory does not exist`。现在 launch、resume 与**启动对账**都会先确保目录存在（无项目 `mkdir -p`，
   有项目走自愈重建），并且清理**不删还有 Session 在用的目录**。

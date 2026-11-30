@@ -149,11 +149,14 @@ it('lists the settings groups stages first, opens each stage\'s group from its s
 })
 
 it('says on the Execution settings which plugin or MCP server did not mount, and why, so a log line is not the only trace', async () => {
+  // Two hours ago: far enough back to read as a past attempt, close enough to stay in the
+  // relative form this test checks. A fixed date would drift into an absolute one.
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
   server.mountFailures = [
     { kind: 'mcp', name: 'dbx', code: 'not-configured', reason: 'the profile no longer configures dbx', attempts: 2,
-      at: '2026-11-26T15:00:00Z' },
+      at: twoHoursAgo.toISOString() },
     { kind: 'plugin', name: '@acme/memory', code: 'not-installed', reason: 'Cannot find package', attempts: 1,
-      at: '2026-11-26T15:01:00Z' },
+      at: new Date(twoHoursAgo.getTime() + 60_000).toISOString() },
   ]
   await mount()
   await click(zh['tab.execution'])
