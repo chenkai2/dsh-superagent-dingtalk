@@ -53,12 +53,19 @@ export function Fields({ disabled, children }: { disabled: boolean; children: Re
   }, [disabled])
   return <fieldset ref={set} className="dt-fieldset" disabled={disabled}>{children}</fieldset>
 }
-export function Field({ label, hint, note,
-  children }: { label: string; hint?: string | undefined; note?: ReactNode; children: ReactElement<{ id?: string }> }) {
+/**
+ * One labelled field: its label with the hint's tooltip, its control, and an optional note under it.
+ * `action` sits beside the control and shares the row, for a button that helps fill the field.
+ */
+export function Field({ label, hint, note, action,
+  children }: { label: string; hint?: string | undefined; note?: ReactNode; action?: ReactNode
+  children: ReactElement<{ id?: string }> }) {
   const id = useId()
+  const control = cloneElement(children, { id })
   return <div className="dt-field">
-    <span className="dt-field-head"><label htmlFor={id}>{label}</label>{hint && <InfoTip text={hint} />}</span>{cloneElement(children,
-      { id })}{note && <small>{note}</small>}
+    <span className="dt-field-head"><label htmlFor={id}>{label}</label>{hint && <InfoTip text={hint} />}</span>
+    {action === undefined ? control : <div className="dt-field-row">{control}{action}</div>}
+    {note && <small>{note}</small>}
   </div>
 }
 function SwitchRow({ label, hint, checked,

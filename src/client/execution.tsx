@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
 import type { WorkerMountFailure } from '../app/mcp-servers.ts'
 import { LIMITS } from '../limits.ts'
-import { ApiError, usePoll, type ProjectIndexView, type SettingsView, type SourceView, type StateView } from './api.ts'
-import { Button, DisclosureRow, Icon, InfoTip, Input, Pill } from './controls.tsx'
+import { ApiError, usePoll, type BrowseView, type ProjectIndexView, type SettingsView, type SourceView, type StateView } from './api.ts'
+import { Button, DisclosureRow, Icon, InfoTip, Input, Modal, Pill } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { useAction, usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
@@ -159,6 +159,69 @@ function EnvironmentVariables({ groups, sources,
     </div>
   </DisclosureRow>
 }
+/**
+ * The folder picker beside the work root: one directory's subdirectories at a time, stepping up, and choosing the shown
+ * directory. Choosing writes the path into the draft and does not save the setting, so the usual save still confirms it.
+ * A directory that cannot be listed says why and keeps step-up usable, which is how a person leaves a path that is gone.
+ */
+function FolderPicker({ value, onPick }: { value: string; onPick: (path: string) => void }) {
+  const { t, call } = usePanel()
+  const [open, setOpen] = useState(false)
+  // The directory asked for; absent asks the host to start from the configured root, or the home directory.
+  const [asked, setAsked] = useState<string | undefined>(undefined)
+  const [listing, setListing] = useState<{ view?: BrowseView; error?: Error; loading: boolean }>({ loading: false })
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    // Cleared rather than kept: another directory's entries under the new path would read as that directory's contents.
+    setListing({ loading: true })
+    const load = async () => {
+      try {
+        const view = await call('GET browse', { query: { path: asked } })
+        if (active) setListing({ view, loading: false })
+      } catch (error) {
+        if (active) setListing({ error: error instanceof Error ? error : new Error(String(error)), loading: false })
+      }
+    }
+    void load()
+    return () => { active = false }
+    // `call` is stable for the life of the panel, so only opening and the asked path load a listing.
+  }, [open, asked])
+  const view = listing.view
+  const shown = view?.path ?? asked ?? ''
+  const start = () => { setAsked(value.trim() || undefined); setListing({ loading: false }); setOpen(true) }
+  const choose = () => { if (!view) return; onPick(view.path); setOpen(false) }
+  return <>
+    <Button variant="outline" size="sm" icon={<Icon name="folder" size={14} />}
+      onClick={start}>{t('folderPickerOpen')}</Button>
+    <Modal className="dt-folder-modal" open={open} onClose={() => setOpen(false)} title={t('folderPickerTitle')}
+      closeLabel={t('close')} description={t('folderPickerIntro')} footer={<>
+        <Button variant="ghost" onClick={() => setOpen(false)}>{t('cancel')}</Button>
+        <Button variant="primary" disabled={!view || listing.loading || Boolean(view.problem)}
+          onClick={choose}>{t('folderPickerChoose')}</Button>
+      </>}>
+      <div className="dt-folder-picker">
+        <div className="dt-folder-head">
+          <span className="dt-folder-path dt-mono" title={shown}>{shown}</span>
+          <Button variant="ghost" size="sm" icon={<Icon name="chevron-up" size={14} />} disabled={!view?.parent}
+            onClick={() => setAsked(view?.parent ?? undefined)}>{t('folderPickerUp')}</Button>
+        </div>
+        {listing.error ? <p className="dt-error" role="alert">{t('folderPickerFailed', { detail: errorText(listing.error) })}</p>
+          // Before the first answer there is nothing to list yet, which must read as loading rather than as an empty folder.
+          : listing.loading || !view ? <p className="dt-hint">{t('loading')}</p>
+          : view.problem ? <p className="dt-error" role="alert">{t('folderPickerProblem', { detail: view.problem })}</p>
+          : view.entries.length === 0 ? <p className="dt-hint">{t('folderPickerEmpty')}</p>
+          : <ul className="dt-folder-entries">{view.entries.map(entry => <li key={entry.path}>
+            <button type="button" className="dt-folder-entry" onClick={() => setAsked(entry.path)}>
+              <Icon name="folder" size={14} /><span className="dt-folder-name">{entry.name}</span>
+            </button>
+          </li>)}</ul>}
+        {view?.truncated ? <p className="dt-hint">{t('folderPickerTruncated', { count: view.entries.length })}</p> : null}
+      </div>
+    </Modal>
+  </>
+}
+
 export function ExecutionSettings() {
   const { t, call } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
@@ -200,7 +263,8 @@ export function ExecutionSettings() {
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.environment')}<InfoTip text={t('environmentIntro')} /></h2>
           <Field label={t('executionDirectory')} hint={t('executionDirectoryHint')} note={value.directory ? undefined
-            : t('executionDirectoryDefault', { root: environment.root })}>
+            : t('executionDirectoryDefault', { root: environment.root })}
+            action={<FolderPicker value={value.directory} onPick={directory => edit({ directory })} />}>
             <Input className="dt-mono" value={value.directory} placeholder={t('executionDirectoryEmpty')} spellCheck={false} pattern="/.*"
               onChange={event => edit({ directory: event.target.value })} />
           </Field>
