@@ -23,9 +23,12 @@ const GIT_TIMEOUT_MS = 20_000
 export interface IndexedProject {
   /** The directory name of the representative checkout under the execution root. */
   name: string
-  /** The representative checkout's real path: the main worktree when the root holds it. */
+  /**
+   * The representative checkout's path in the configured root's own spelling, `<root>/<name>`: one place stays one string for the
+   * panel and for every path a Ticket records, where resolving it would show the operator a directory they never configured.
+   */
   path: string
-  /** The common directory's real path; equal for every worktree of the repository and the key of the index. */
+  /** The common directory's real path; equal for every worktree of the repository and the key of the index, whatever spelling reached it. */
   commonDir: string
   /** `remote.origin.url` of the representative checkout, when it has one. */
   remote?: string
@@ -113,8 +116,11 @@ export interface ProjectIndexOptions {
   /** The clock, replaceable in tests. */
   now?: () => Date
 }
-/** The facts one checkout's git calls returned. Its toplevel is `path`: the candidate is the checkout root. */
-interface Facts { path: string; commonDir: string; head: string; branch: string }
+/**
+ * The facts one checkout's git calls returned. `path` is the candidate as the scan names it, built from the configured root, and
+ * is the spelling a Ticket records; `realPath` is what the file system resolves it to, which is what the main-worktree test uses.
+ */
+interface Facts { path: string; realPath: string; commonDir: string; head: string; branch: string }
 /** The result of probing one directory: facts, or why it is skipped. */
 type Probe = { facts: Facts } | { why: string }
 
@@ -224,7 +230,7 @@ async function probe(dir: string, signal: AbortSignal): Promise<Probe> {
   let head: string
   try { head = line(await runGit(dir, ['rev-parse', '--verify', 'HEAD'], signal)) }
   catch { return { why: 'no commit: HEAD is unborn' } }
-  return { facts: { path: real(dir), commonDir: real(commonDir), head, branch } }
+  return { facts: { path: dir, realPath: real(dir), commonDir: real(commonDir), head, branch } }
 }
 
 /** Read the directories one level under `root` that carry a `.git` entry (a directory or a worktree's file). */
@@ -484,7 +490,7 @@ export class ProjectIndex {
       }))
       for (const { dir, probe: result } of probed) {
         if ('facts' in result) facts.push(result.facts)
-        else skipped.push({ path: safeReal(dir), why: result.why })
+        else skipped.push({ path: dir, why: result.why })
       }
     }
     const groups = new Map<string, Facts[]>()
@@ -503,7 +509,7 @@ export class ProjectIndex {
       const remote = remoteReusable ? previous.remote : await remoteOf(representative.path, signal)
       stamps.set(representative.commonDir, stamp)
       const lastCommit = previous ? previous.committedAt : await committedAt(representative.path, signal)
-      const others = group.filter(item => item.path !== representative.path).map(item => item.path).sort()
+      const others = group.filter(item => item.realPath !== representative.realPath).map(item => item.realPath).sort()
       return {
         name: basename(representative.path), path: representative.path, commonDir: representative.commonDir,
         ...remote ? { remote } : {}, head: representative.head, branch: representative.branch,
@@ -520,14 +526,14 @@ export class ProjectIndex {
 
   /** The main worktree when the group has it, otherwise the checkout that answers both tie-breaks: remote, then depth. */
   private async representative(group: Facts[], signal: AbortSignal): Promise<Facts> {
-    const main = group.find(item => item.path === dirname(item.commonDir))
+    const main = group.find(item => item.realPath === dirname(item.commonDir))
     if (main) return main
     const remote = await mapLimit(group, PROBE_CONCURRENCY, item => remoteOf(item.path, signal))
     const pairs = group.map((item, at) => [item, remote[at]] as const)
     const withRemote = pairs.filter(([, url]) => url).map(([item]) => item)
     const pool = withRemote.length ? withRemote : group
-    return [...pool].sort((a, b) => depth(a.path) - depth(b.path) || a.path.length - b.path.length
-      || a.path.localeCompare(b.path))[0]!
+    return [...pool].sort((a, b) => depth(a.realPath) - depth(b.realPath) || a.realPath.length - b.realPath.length
+      || a.realPath.localeCompare(b.realPath))[0]!
   }
 
   /** Rebuild the alias lookups from the human file and the learned layer, and attach the resolved hints to each project. */
@@ -612,10 +618,6 @@ function configStamp(commonDir: string): number {
   try { return statSync(join(commonDir, 'config')).mtimeMs } catch { return Number.NaN }
 }
 
-/** A real path for a directory that exists, or the path itself when it does not. */
-function safeReal(path: string): string {
-  try { return real(path) } catch { return path }
-}
 /** Which projects and skips changed between two snapshots, by name and path. */
 function difference(previous: Snapshot | undefined, next: Snapshot): ProjectIndexDiff {
   if (!previous) return { ...emptyDiff(), from: null }
