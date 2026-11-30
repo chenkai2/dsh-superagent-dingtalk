@@ -3,6 +3,17 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.40 — 2026-11-30
+
+### Fixed
+
+- **Session 指向已被清理的目录**：工单结束清理掉目录后，任何恢复该 Session 的动作（GUI、启动恢复、resume）都会报
+  `working-directory does not exist`。现在 launch、resume 与**启动对账**都会先确保目录存在（无项目 `mkdir -p`，
+  有项目走自愈重建），并且清理**不删还有 Session 在用的目录**。
+- **11/27 之前接受的老工单被唤醒时没有项目**：这类工单 `project` 为空、目录在 `<stateDir>/worktrees/`，
+  唤醒后看不到项目代码。现在唤醒时补一次解析，写入 `project` 与 `writeRoot`；旧目录**只在我们托管且为空**时
+  迁到项目根，否则保留并说明代码在 `writeRoot`。目录冻结在旧工作根里的工单仍不接管。
+
 ## 0.0.39 — 2026-11-27
 
 ### Changed
