@@ -162,7 +162,7 @@ function EnvironmentVariables({ groups, sources,
 /**
  * The folder picker beside the work root: one directory's subdirectories at a time, stepping up, and choosing the shown
  * directory. Choosing writes the path into the draft and does not save the setting, so the usual save still confirms it.
- * A directory that cannot be listed says why and keeps `上一级` usable, which is how a person leaves a path that is gone.
+ * A directory that cannot be listed says why and keeps step-up usable, which is how a person leaves a path that is gone.
  */
 function FolderPicker({ value, onPick }: { value: string; onPick: (path: string) => void }) {
   const { t, call } = usePanel()
