@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { THREAD_FILTERS, TICKET_FILTERS, type Api, type ApiResponse, type RouteParams } from './api.ts'
+import { browse } from './browse.ts'
 import { sourceSkills } from './context.ts'
 import { executionRoot } from './execution-environment.ts'
 import { emptyProjectState, installProjectIndex, ProjectIndex, type LearnedAliases } from './projects.ts'
@@ -199,6 +200,9 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
     },
     'POST sources/:id/labels': ({ params }) => runtime.settings.refreshLabels(params.id),
     'GET sources/:id/check': async ({ params }) => runtime.settings.check(params.id),
+    // The folder picker's listing: subdirectories only, and a directory it cannot read answers its reason instead of a
+    // failure, so the picker shows why and still steps up out of it.
+    'GET browse': ({ query }) => browse(query.path, store.settings().executor.directory),
     'GET threads': ({ query }) => {
       const { filter, offset, limit } = ThreadsQuery.parse(query)
       return threadList(views(runtime), filter, offset, limit)

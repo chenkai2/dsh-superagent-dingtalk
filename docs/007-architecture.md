@@ -352,6 +352,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
+| `src/app/browse.ts` | The folder picker's listing: one directory's subdirectories by name, its parent, and the reason a directory cannot be read, since a picker that only failed would leave a person stuck in it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links, and `ownersOf`, the owners of follow-ups as one request reads them |
 | `src/app/views/tickets.ts` | The Ticket lists by stage, a Ticket's page, the Mandate basis facts and the Executor's load |
@@ -454,6 +455,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
 | `tests/worktrees.spec.ts` | Ticket worktrees against real git repositories: the detached creation, the reset of a stale path and of a half-broken worktree, the refusal of another worktree before a launch and before a cleanup, the identity of a directory without a Project, the registration of an orphan worktree, a cleanup reached through a symbolic link, and the sweep's waits and failures |
 | `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
+| `tests/browse.spec.ts` | The folder picker's listing: subdirectories only and sorted, the cut at the limit, the reason for a path that is missing, is not a directory or is not absolute, and the configured root or the home directory as the start |
 | `tests/projects.spec.ts` | The project index: `.git` directories and files, bare, broken and submodule skips, one entry per common directory, real-path normalization, aliases and every resolution outcome including ambiguity, persisted-entry validation, a disappeared or reconfigured missing root, reused facts, the non-blocking HTTP refresh, and the main Session's keyword search |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |
 | `tests/views.spec.ts` | What the management views derive from the Store, such as the Thread a dropped message belongs to |

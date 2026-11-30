@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import { registerHttp } from '../src/app/http.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
@@ -103,6 +103,22 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
   expect(await call('PUT', 'settings/executor', { value, revision: 0 })).toEqual({ status: 400,
     body: { error: `Request exceeds ${128 * 1024} bytes` } })
   expect(saves).toEqual([])
+})
+
+it('lists a directory for the folder picker from the configured root, and answers an unreadable one in place', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-browse-'))
+  mkdirSync(join(root, 'work'))
+  const call = serve({ store: { settings: () => SettingsSchema.parse({ executor: { directory: root } }) } })
+  // No path asked for means the configured work root, which is what the field would otherwise be typed with.
+  expect(await call('GET', 'browse')).toEqual({ status: 200, body: { path: root, parent: dirname(root),
+    entries: [{ name: 'work', path: join(root, 'work') }] } })
+  const gone = join(root, 'gone')
+  expect(await call('GET', `browse?path=${encodeURIComponent(gone)}`)).toEqual({ status: 200, body: { path: gone,
+    parent: root, entries: [], problem: `${gone} does not exist` } })
+  expect(await call('GET', 'browse?path=relative')).toMatchObject({ status: 200, body: { entries: [],
+    problem: 'relative is not an absolute path' } })
+  expect(await call('GET', `browse?path=${encodeURIComponent(gone)}`, undefined, { 'x-orchestrator-request': undefined }))
+    .toMatchObject({ status: 403 })
 })
 
 it('reports on the Execution settings the mounts that failed, so a person sees the reason where they chose the name', async () => {

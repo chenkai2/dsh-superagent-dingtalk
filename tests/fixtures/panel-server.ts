@@ -105,6 +105,8 @@ export interface PanelServer {
   down: boolean
   /** Mounts that failed in the running host, as the Execution settings report them. */
   mountFailures?: ApiResponse<'GET executor/extras'>['failures']
+  /** What the read-only folder browser answers for one asked path, so a test can show a cut or unreadable directory. */
+  browse: (path: string | undefined) => ApiResponse<'GET browse'>
   /** Count of responses not yet consumed by the client. */
   pending: number
   form?: ConfigForm<Record<string, unknown>> | undefined
@@ -252,6 +254,7 @@ function initial(): PanelServer {
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
+    browse: browseAnswer,
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
         name: 'Widgets Bot' } } },
@@ -290,6 +293,16 @@ type Answer<K extends keyof Api> = ApiResponse<K> | Refusal
 type Route<K extends keyof Api> = { query?: readonly Query<K>[]; answer: (request: Request<K>) => Answer<K> | Promise<Answer<K>> }
   & (Api[K] extends { body: unknown } ? { body: true } : { body?: never })
 const page = <T>(items: T[]) => ({ items, total: items.length, next_offset: null })
+/** Subdirectories the fixture's read-only folder browser lists, by absolute path; a path it does not hold is gone. */
+export const FOLDERS: Record<string, string[]> = { '/home/person': ['alpha', 'beta'], '/home/person/alpha': ['nested'] }
+/** The host's own listing: the asked path, else the configured root as the host falls back to it, and its parent. */
+function browseAnswer(path: string | undefined): ApiResponse<'GET browse'> {
+  const asked = path || server.settings.executor.directory || '/home/person'
+  const parent = asked === '/' ? null : asked.split('/').slice(0, -1).join('/') || '/'
+  const names = FOLDERS[asked]
+  if (!names) return { path: asked, parent, entries: [], problem: `${asked} does not exist` }
+  return { path: asked, parent, entries: names.map(name => ({ name, path: asked === '/' ? `/${name}` : `${asked}/${name}` })) }
+}
 const ticketOf = (id: string) =>
   [...server.tickets.open, ...server.person, ...server.tickets.ended].find(ticket => ticket.id === id) ?? server.ticketDetails[id]
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
@@ -312,6 +325,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET executor/extras': { answer: () => ({ servers: [{ name: 'dbx', transport: 'stdio', target: 'dbx-mcp' }],
     plugins: [{ name: 'dsh-free-search', version: '0.9.60' }], skipped: [], failures: server.mountFailures ?? [] }) },
   'GET sources/:id/check': { answer: () => ({ ok: true, items: [] }) },
+  'GET browse': { query: ['path'], answer: ({ query }) => server.browse(query.path) },
   'POST sources/:id/labels': { answer: () => {
     // Label refresh failures come from the bot CLI and are returned verbatim.
     if (server.joinError) return refuse(500, server.joinError)
