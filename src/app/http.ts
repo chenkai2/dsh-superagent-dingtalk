@@ -9,7 +9,7 @@ import { browse } from './browse.ts'
 import { sourceSkills } from './context.ts'
 import { executionRoot } from './execution-environment.ts'
 import { emptyProjectState, installProjectIndex, ProjectIndex, type LearnedAliases } from './projects.ts'
-import { commandMissing, installedPlugins, installedProfileDir, profileMcpServers, serverTarget,
+import { commandMissing, installedPlugins, profileMcpServers, resolveInstalledProfile, serverTarget,
   workerMountFailures } from './mcp-servers.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
@@ -189,7 +189,7 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
     // What the Execution settings can offer instead of asking a person to type module and server names.
     'GET executor/extras': async () => {
-      const profile = installedProfileDir()
+      const { dir: profile } = resolveInstalledProfile()
       const { servers, problem: profileProblem } = profileMcpServers(profile)
       const { plugins, skipped, problem: pluginProblem } = installedPlugins(profile ? join(profile, 'node_modules') : undefined)
       const problem = profileProblem ?? pluginProblem

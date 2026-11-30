@@ -1,8 +1,8 @@
 /** The MCP servers a DSH profile configures, read from the profile's own composition rather than copied into settings. */
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
 import { parseDocument } from 'yaml'
 
 /** One entry a profile mounts, by the name its tools live under. */
@@ -35,9 +35,12 @@ export function serverTarget(config: Record<string, unknown>): string {
 
 const CLIENT = '@deepseek-ai/dsh-mcp-client'
 
+/** This package: mounting it into an Executor would start a second orchestrator over the same state directory. */
+const SELF = '@chenkai114/dsh-superagent-dingtalk'
+
 /** Why a capability an Executor Session asked for did not mount, as the panel words it in both languages. */
 export type WorkerMountFailureCode = 'not-installed' | 'not-configured' | 'refused' | 'profile-unreadable'
-  | 'command-missing' | 'unavailable'
+  | 'profile-unknown' | 'command-missing' | 'unavailable'
 
 /** One plugin or MCP server an Executor Session asked for and did not get. */
 export interface WorkerMountFailure {
@@ -139,8 +142,128 @@ export function profileFromPath(start: string): string | undefined {
   return undefined
 }
 
-export function installedProfileDir(): string | undefined {
-  return process.env.DSH_PROFILE_DIR || profileFromPath(dirname(fileURLToPath(import.meta.url)))
+/** A manifest, as far as naming and versioning this package goes. */
+interface Manifest { name?: string; version?: string }
+
+/** Read a directory's `package.json`, when it has one this file can read. */
+function manifestOf(dir: string): Manifest | undefined {
+  try { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Manifest } catch { return undefined }
+}
+
+/** A path with its symbolic links resolved, or undefined when it does not exist. */
+function realpathOf(path: string): string | undefined {
+  try { return realpathSync(path) } catch { return undefined }
+}
+
+/** The modification time of a file, or 0 when it is not there. */
+function mtimeOf(path: string): number {
+  try { return statSync(path).mtimeMs } catch { return 0 }
+}
+
+/**
+ * The directory of the package a module belongs to: the nearest ancestor holding a `package.json`, which is what says
+ * which package a module is even when it runs from a checkout rather than from an installed copy.
+ * @param modulePath The module's path, as `import.meta.url` names it.
+ * @returns The package directory, or undefined when no ancestor holds a manifest.
+ */
+export function packageRootOf(modulePath: string): string | undefined {
+  let dir = dirname(modulePath)
+  for (let steps = 0; steps < 8; steps += 1) {
+    if (existsSync(join(dir, 'package.json'))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+/**
+ * The `$DSH_HOME` a Host works from: a Host started by the watchdog exports it, and otherwise it is Node's own home.
+ * @returns The DSH home directory.
+ */
+export function defaultHomeDir(): string {
+  return process.env.DSH_HOME || join(homedir(), '.dsh')
+}
+
+/** One profile under `$DSH_HOME/profiles` that installs this package, and how it was recognised. */
+export interface ProfileMatch {
+  /** The profile directory. */
+  dir: string
+  /** `path` when the profile's entry resolves to this very checkout (a `link:` install), `version` for an installed copy elsewhere of the same version. */
+  by: 'path' | 'version'
+  /** When the profile's own composition was last written, which is what tells two installed profiles apart. */
+  compositionMtime: number
+}
+
+/** Where a profile keeps this package. */
+export const installedPackagePath = (profileDir: string): string => join(profileDir, 'node_modules', ...SELF.split('/'))
+
+/**
+ * The profiles that install this package, which is how a module running outside every profile learns which one it serves.
+ * A `link:` install runs the module from its checkout, so neither `DSH_PROFILE_DIR` nor the module's own path names a
+ * profile, and the profile that installs the package is the only remaining evidence.
+ * @param homeDir The DSH home directory, whose `profiles/` holds the installed profiles.
+ * @param ownRoot This package's own directory; see {@link packageRootOf}.
+ * @returns Every profile that installs this package, unordered.
+ */
+export function profilesInstalling(homeDir: string, ownRoot = packageRootOf(fileURLToPath(import.meta.url))): ProfileMatch[] {
+  let profiles
+  try { profiles = readdirSync(join(homeDir, 'profiles'), { withFileTypes: true }) } catch { return [] }
+  const ownReal = ownRoot ? realpathOf(ownRoot) : undefined
+  const ownVersion = ownRoot ? manifestOf(ownRoot)?.version : undefined
+  const found: ProfileMatch[] = []
+  for (const entry of profiles) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const dir = join(homeDir, 'profiles', entry.name)
+    // A link or an installed copy: either way the manifest says it is this package that the profile installs.
+    const installed = realpathOf(installedPackagePath(dir))
+    if (!installed) continue
+    const manifest = manifestOf(installed)
+    if (manifest?.name !== SELF) continue
+    const by = ownReal && installed === ownReal ? 'path'
+      : ownVersion !== undefined && manifest.version === ownVersion ? 'version' : undefined
+    if (!by) continue
+    found.push({ dir, by, compositionMtime: mtimeOf(join(dir, 'cordis.yml')) })
+  }
+  return found
+}
+
+/** The profile this package serves, and why that one when the answer had to be discovered. */
+export interface ProfileResolution {
+  /** The profile directory, when one could be named. */
+  dir?: string
+  /** Why this profile, when it is not simply the one this module was installed into. */
+  why?: string
+  /** Why no profile could be named; the panel reads this instead of a module-resolution error. */
+  problem?: string
+}
+
+/**
+ * The profile this package serves: the base its plugins resolve from, and the source of its own composition.
+ *
+ * Three sources, in the order a Host can trust them: the variable a hand-started Host exports, the `node_modules` this
+ * module sits in when the profile installed it as a directory, and — for a `link:` install, which sits in no profile at
+ * all — the profile under `$DSH_HOME/profiles` that installs this package.
+ * @param modulePath This module's path, as `import.meta.url` names it.
+ * @param homeDir The DSH home directory; see {@link defaultHomeDir}.
+ * @returns The profile, why it is that one, or why there is none.
+ */
+export function resolveInstalledProfile(modulePath = fileURLToPath(import.meta.url),
+  homeDir = defaultHomeDir()): ProfileResolution {
+  const declared = process.env.DSH_PROFILE_DIR
+  if (declared) return { dir: declared }
+  // An installed copy sits inside the profile that holds it, which is the profile it serves.
+  const own = profileFromPath(dirname(modulePath))
+  if (own) return { dir: own }
+  const ownRoot = packageRootOf(modulePath)
+  const matches = ownRoot ? profilesInstalling(homeDir, ownRoot) : []
+  if (!matches.length) return { problem: `no profile under ${join(homeDir, 'profiles')} installs ${SELF}` }
+  // Two profiles can install the same module; the one composed most recently is the one a person last worked in.
+  const [best, ...others] = matches.sort((a, b) => b.compositionMtime - a.compositionMtime || a.dir.localeCompare(b.dir))
+  const why = others.length
+    ? `${SELF} is installed into ${matches.length} profiles; using ${best!.dir} because its cordis.yml was written last (also ${others.map(match => match.dir).join(', ')})`
+    : `${SELF} runs outside every profile; using ${best!.dir}, which installs it by ${best!.by === 'path' ? 'link' : 'version'}`
+  return { dir: best!.dir, why }
 }
 
 /** Collects every mcp-client row of one document, following `insert` lists and named rows alike. */
@@ -199,9 +322,6 @@ export interface InstalledPlugin { name: string; version?: string; description?:
 
 /** A package the settings do not offer, with the reason it cannot run inside an Executor. */
 export interface SkippedPlugin { name: string; reason: string }
-
-/** This package: mounting it into an Executor would start a second orchestrator over the same state directory. */
-const SELF = '@chenkai114/dsh-superagent-dingtalk'
 
 export function installedPlugins(nodeModules: string | undefined): {
   plugins: InstalledPlugin[]; skipped: SkippedPlugin[]; problem?: string } {

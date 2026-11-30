@@ -1,15 +1,16 @@
 // Reading the MCP servers a profile composes so the Execution settings can offer them by name, mounting what an Executor
 // Session was promised, remembering the mounts that failed, and hiding the MCP prompt text a worker cannot act on.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
 import { afterEach, expect, it, vi } from 'vitest'
 import { clearWorkerMountFailure, commandMissing, installedPlugins, profileFromPath, profileMcpServers,
-  recordWorkerMountFailure, redactMountReason, resetWorkerMountFailures, workerMountFailures } from '../src/app/mcp-servers.ts'
+  profilesInstalling, recordWorkerMountFailure, redactMountReason, resetWorkerMountFailures, resolveInstalledProfile,
+  workerMountFailures } from '../src/app/mcp-servers.ts'
 import { apply as applyWorkerMcp, inject as workerMcpInject, name as workerMcpName,
   type WorkerMcpSelection } from '../src/executor/worker-mcp.ts'
 
@@ -155,11 +156,13 @@ function workerProfile(servers: { name: string; row?: string }[] = []): { home: 
   return { home, dir }
 }
 
-/** A module a worker preset can mount, written where the dynamic import in the plugin will find it. */
-function modulePlugin(): string {
-  const file = join(mkdtempSync(join(tmpdir(), 'dsh-worker-plugin-')), 'plugin.mjs')
-  writeFileSync(file, 'export default function plugin() { return undefined }\n')
-  return pathToFileURL(file).href
+/** Install a plugin into a profile, as the profile's own package manager would, and return the name settings use. */
+function modulePlugin(profileDir: string, name = 'dsh-fake-plugin'): string {
+  const dir = join(profileDir, 'node_modules', ...name.split('/'))
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', type: 'module', main: './index.mjs' }))
+  writeFileSync(join(dir, 'index.mjs'), 'export default function plugin() { return undefined }\n')
+  return name
 }
 
 interface AgentOptions {
@@ -212,20 +215,21 @@ const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0)
 async function start(selection: WorkerMcpSelection, agent: { ctx: Context }) {
   const created: ((payload: { agent: { ctx: Context } }) => unknown)[] = []
   const warn = vi.fn()
-  applyWorkerMcp({ superagentWorkerMcp: selection, logger: { warn },
+  const info = vi.fn()
+  applyWorkerMcp({ superagentWorkerMcp: selection, logger: { warn, info },
     on: (_event: string, listener: (payload: { agent: { ctx: Context } }) => unknown) => { created.push(listener); return () => {} },
   } as unknown as Context)
   for (const listener of created) await listener({ agent })
   await flush()
-  return { warn }
+  return { warn, info }
 }
 
 const selection = (enabled: string[], plugins: string[]): WorkerMcpSelection => ({ enabled: () => enabled, plugins: () => plugins })
 
 it('mounts the plugins and servers the settings name, and forgets an earlier failure once one mounts', async () => {
-  workerProfile([{ name: 'dbx' }])
+  const { dir } = workerProfile([{ name: 'dbx' }])
   const agent = recordingAgent({ tools: ['mcp__dbx__query', 'bash'] })
-  const plugin = modulePlugin()
+  const plugin = modulePlugin(dir)
   // An earlier attempt failed; the panel must stop reporting a mount that now works.
   recordWorkerMountFailure('plugin', plugin, 'not-installed', 'Cannot find package')
   recordWorkerMountFailure('mcp', 'dbx', 'not-configured', 'the profile no longer configures dbx')
@@ -236,27 +240,140 @@ it('mounts the plugins and servers the settings name, and forgets an earlier fai
   expect(workerMountFailures()).toEqual([])
 })
 
-it('resolves the profile through the package location, never through DSH_PROFILE_DIR, which a daemon-hosted Host omits', () => {
-  // A Host started by the watchdog exports only DSH_HOME, so reading the variable directly mounts nothing while the panel
-  // lists servers. A source checkout has no node_modules ancestor to derive the profile from, so the guard is on the code
-  // that decides, next to the tests that hold the behaviour of the resolved directory.
+it('resolves the profile through the one function that knows its sources, never through the variable here', () => {
+  // A Host started by the watchdog exports only DSH_HOME, and a `link:` install runs this module from a checkout that no
+  // profile contains. Both cases make a direct read of the variable wrong, so the decision stays in resolveInstalledProfile.
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'executor', 'worker-mcp.ts'), 'utf8')
   // Pinned to the call that does the resolving: keeping the import while reading the variable again would still pass a
   // plain `toContain`.
-  expect(source).toMatch(/profileMcpServers\(\s*installedProfileDir\(\)\s*\)/)
+  expect(source).toMatch(/const profile = resolveInstalledProfile\(\)/)
+  expect(source).toMatch(/profileMcpServers\(\s*profile\.dir\s*\)/)
   expect(source).not.toContain('process.env.DSH_PROFILE_DIR')
 })
 
-it('reports a plugin this profile does not install, and still mounts the others', async () => {
-  workerProfile()
+/** A checkout standing in for this repository: a manifest naming the package, and the `lib` a module runs from. */
+function fakeCheckout(): string {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-checkout-'))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@chenkai114/dsh-superagent-dingtalk', version: '0.0.42' }))
+  mkdirSync(join(root, 'lib'), { recursive: true })
+  writeFileSync(join(root, 'lib', 'worker-mcp.js'), '')
+  return root
+}
+
+/** A DSH home with one profile per name, before anything is installed into them. */
+function fakeHome(profiles: string[]): string {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-home-'))
+  for (const name of profiles) mkdirSync(join(home, 'profiles', name), { recursive: true })
+  return home
+}
+
+/** Install a profile's entry for this package: a link to `target`, or a copy named by its manifest version. */
+function installInto(profileDir: string, target: string | 'copy', version = '0.0.42'): void {
+  const holder = join(profileDir, 'node_modules', '@chenkai114', 'dsh-superagent-dingtalk')
+  mkdirSync(dirname(holder), { recursive: true })
+  if (target !== 'copy') return void symlinkSync(target, holder, 'dir')
+  mkdirSync(holder, { recursive: true })
+  writeFileSync(join(holder, 'package.json'), JSON.stringify({ name: '@chenkai114/dsh-superagent-dingtalk', version }))
+}
+
+it('finds the profile that installs this package by link, which is the only evidence a link: install leaves', () => {
+  // The module runs from its checkout, so neither the variable nor the module's own path names a profile. The profile that
+  // links the checkout is what its plugins must resolve from, so this is the answer that replaces guessing.
+  const checkout = fakeCheckout()
+  const home = fakeHome(['web'])
+  const profileDir = join(home, 'profiles', 'web')
+  installInto(profileDir, checkout)
+  writeFileSync(join(profileDir, 'cordis.yml'), '[]\n')
+  expect(profilesInstalling(home, checkout)).toMatchObject([{ dir: profileDir, by: 'path' }])
+  vi.stubEnv('DSH_PROFILE_DIR', '')
+  const resolution = resolveInstalledProfile(join(checkout, 'lib', 'worker-mcp.js'), home)
+  expect(resolution.dir).toBe(profileDir)
+  expect(resolution.why).toContain('link')
+})
+
+it('recognises an installed copy by its manifest version, so a real install needs no other judgement', () => {
+  const checkout = fakeCheckout()
+  const home = fakeHome(['web'])
+  const profileDir = join(home, 'profiles', 'web')
+  installInto(profileDir, 'copy')
+  expect(profilesInstalling(home, checkout)).toMatchObject([{ dir: profileDir, by: 'version' }])
+  // Another version is a different package generation, not this module's profile.
+  const other = fakeHome(['web'])
+  installInto(join(other, 'profiles', 'web'), 'copy', '9.9.9')
+  expect(profilesInstalling(other, checkout)).toEqual([])
+})
+
+it('picks the profile whose composition was written last when two of them install this package', () => {
+  // Two profiles can link the same checkout; the one a person last composed is the one they mean.
+  const checkout = fakeCheckout()
+  const home = fakeHome(['older', 'newer'])
+  for (const name of ['older', 'newer']) {
+    installInto(join(home, 'profiles', name), checkout)
+    writeFileSync(join(home, 'profiles', name, 'cordis.yml'), '[]\n')
+  }
+  utimesSync(join(home, 'profiles', 'older', 'cordis.yml'), new Date(1_000_000), new Date(1_000_000))
+  utimesSync(join(home, 'profiles', 'newer', 'cordis.yml'), new Date(2_000_000), new Date(2_000_000))
+  expect(profilesInstalling(home, checkout).map(match => basename(match.dir)).sort()).toEqual(['newer', 'older'])
+  vi.stubEnv('DSH_PROFILE_DIR', '')
+  const resolution = resolveInstalledProfile(join(checkout, 'lib', 'worker-mcp.js'), home)
+  expect(resolution.dir).toBe(join(home, 'profiles', 'newer'))
+  // The choice is written down, with what it was chosen over, so the log answers "why this profile".
+  expect(resolution.why).toContain(join(home, 'profiles', 'older'))
+  expect(resolution.why).toContain('2 profiles')
+})
+
+it('names no profile, and says which package it could not place, when none of them installs it', () => {
+  const checkout = fakeCheckout()
+  const home = fakeHome(['web'])
+  expect(profilesInstalling(home, checkout)).toEqual([])
+  vi.stubEnv('DSH_PROFILE_DIR', '')
+  const resolution = resolveInstalledProfile(join(checkout, 'lib', 'worker-mcp.js'), home)
+  expect(resolution.dir).toBeUndefined()
+  // The reason names the package and where it looked, which is what a person can act on.
+  expect(resolution.problem).toContain('@chenkai114/dsh-superagent-dingtalk')
+  expect(resolution.problem).toContain(join(home, 'profiles'))
+})
+
+it('imports a plugin from the profile that installs it, not from where this package runs', async () => {
+  // A `link:` install runs this package from its checkout, whose own `node_modules` holds none of the profile's plugins.
+  // The control below is that same import resolved from here: it finds nothing, which is the failure being fixed.
+  const { dir } = workerProfile()
+  const name = modulePlugin(dir, 'dsh-plugin-only-in-the-profile')
+  await expect(import(name)).rejects.toThrow()
   const agent = recordingAgent()
-  const installed = modulePlugin()
+  await start(selection([], [name]), agent)
+  expect(agent.plugins).toHaveLength(1)
+  expect(agent.plugins[0]!.plugin).toBeTypeOf('function')
+  expect(workerMountFailures()).toEqual([])
+})
+
+it('reports a plugin this profile does not install, naming the package, and still mounts the others', async () => {
+  const { dir } = workerProfile()
+  const agent = recordingAgent()
+  const installed = modulePlugin(dir)
   const { warn } = await start(selection([], ['@acme/not-installed-here', installed]), agent)
   expect(agent.plugins).toHaveLength(1)
   // A mounted plugin is not a mounted server: the resource section still describes tools this worker does not have.
   expect(agent.sections.map(section => section.name)).toContain('mcp-resource-servers')
   expect(workerMountFailures()).toMatchObject([{ kind: 'plugin', name: '@acme/not-installed-here', code: 'not-installed', attempts: 1 }])
+  // The reason a person reads carries the name, so it is not a stack trace without a subject.
+  expect(workerMountFailures()[0]!.reason).toContain('@acme/not-installed-here')
   expect(warn).toHaveBeenCalledOnce()
+})
+
+it('says which profile it could not find when this module runs outside every profile', async () => {
+  // No profile to resolve from is not a missing plugin: the row has to name the package whose profile is missing, because
+  // that is what a person fixes, and a module-resolution error would send them looking in the wrong place.
+  vi.stubEnv('DSH_PROFILE_DIR', '')
+  vi.stubEnv('DSH_HOME', fakeHome([]))
+  const agent = recordingAgent()
+  await start(selection(['dbx'], ['@acme/nothing']), agent)
+  expect(agent.plugins).toEqual([])
+  expect(workerMountFailures().find(failure => failure.kind === 'plugin')).toMatchObject({ name: '@acme/nothing', code: 'profile-unknown' })
+  expect(workerMountFailures().find(failure => failure.kind === 'plugin')!.reason)
+    .toContain('@chenkai114/dsh-superagent-dingtalk')
+  // The servers come from that same profile, so they fail with the same sentence instead of quoting a parse of nothing.
+  expect(workerMountFailures().find(failure => failure.kind === 'mcp')).toMatchObject({ name: 'dbx', code: 'profile-unreadable' })
 })
 
 it('reports a server the profile no longer configures, and one whose row the client refuses', async () => {
