@@ -3,8 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, readdir } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, TicketProject,
   Trigger } from '../core/index.ts'
@@ -276,7 +276,7 @@ export class DshExecutor implements Executor {
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
   constructor(private readonly host: ExecutorHost) {
     this.worktrees = new Worktrees({ stateDir: host.machine.stateDir, run: gitRunner(host.context.subprocess, host.machine.stateDir),
-      log: message => host.context.logger.warn('%s', message) })
+      log: message => host.context.logger.warn('%s', message), kept: directory => this.sessionUses(directory) })
     this.slots = new WorkerSlots(() => host.store.tickets.open().filter(ticket => this.running(ticket)).map(ticket => ticket.id),
       () => host.store.settings().executor.maxWorkers)
     // Each launch reserves a worker slot so launches run concurrently while slots are free.
@@ -331,8 +331,10 @@ export class DshExecutor implements Executor {
     // A project's `.worktrees` directory sits inside the project, so it is hidden from that project's `git status` before the
     // directory that holds it exists.
     if (project) await this.worktrees.exclude(project)
-    // A project's Session starts in the main copy, which has to be that project's own checkout and is never created here.
-    if (project && directory !== writeRoot) await this.worktrees.verifyCheckout(directory, project)
+    // A project's Session starts in the main copy, which has to be that project's own checkout and is never created here. A
+    // Ticket woken from before project resolution keeps its old directory instead (see `adoptProject`), and that one is left as
+    // it is: it is not the Project's checkout, and the worker is told where the code is.
+    if (project && directory === project.path) await this.worktrees.verifyCheckout(directory, project)
     await mkdir(dirname(writeRoot), { recursive: true })
     const standing = await this.worktrees.standing(writeRoot, project)
       .catch((error: unknown) => { throw new WorkspaceFailed(`The ticket directory ${writeRoot} could not be inspected: ${String(error)}`) })
@@ -585,6 +587,37 @@ export class DshExecutor implements Executor {
     })
   }
   private relay({ id, text }: { id: string; text: string }): void { this.host.sessions.relay(id, text) }
+  /**
+   * Gives a Ticket accepted before projects were recorded the project its own words name, when it runs again. The Ticket keeps
+   * its old directory unless that directory is one this module owns and holds nothing: a directory with work in it is where a
+   * person would look for that work, so it stays and the worker is told where the code is instead.
+   * @returns The Ticket as it stands and, when this run adopted a project, what its worker must know about it.
+   */
+  private async adoptProject(ticket: Ticket): Promise<{ ticket: Ticket; notice?: string }> {
+    if (ticket.project) return { ticket }
+    const project = this.host.project?.(ticket)
+    if (!project) return { ticket }
+    const execution = ticket.execution
+    if (!execution) return { ticket }
+    // A directory frozen in the old work root belongs to whoever put it there; giving that
+    // ticket a project would create a worktree it was never meant to have.
+    if (!this.worktrees.owns(execution.directory)) return { ticket }
+    const writeRoot = worktreePath(this.host.machine.stateDir, execution.name, project)
+    const moveable = await this.empty(execution.directory)
+    const next: Ticket = { ...ticket, project, execution: { ...execution, writeRoot, ...(moveable ? { directory: project.path } : {}) } }
+    this.host.store.tickets.save(next)
+    const notice = moveable
+      ? `This ticket was accepted before its project was recorded. It now works in ${project.name}: its working directory is `
+        + `${project.path}, which is READ-ONLY, and every write belongs in ${writeRoot}.`
+      : `This ticket still works in its old directory ${execution.directory}; the code of ${project.name} is at ${writeRoot}, `
+        + `and every write belongs there.`
+    return { ticket: next, notice }
+  }
+  /** Whether a directory holds nothing, so a Ticket that keeps it would leave no work behind. */
+  private async empty(directory: string): Promise<boolean> {
+    if (!directory || !existsSync(directory)) return true
+    return (await readdir(directory).catch(() => [''])).length === 0
+  }
   private async launch(ticket: Ticket, assignment: Assignment): Promise<void> {
     const current = () => {
       if (this.host.closing()) throw new Error('dsh-superagent is stopping')
@@ -592,6 +625,10 @@ export class DshExecutor implements Executor {
       const stored = this.host.store.tickets.get(ticket.id)
       return !!stored && liveTicket(stored) && latestAssignment(stored)?.id === assignment.id
     }
+    // A Ticket from before projects were recorded learns its project here, so the worker finally works beside the code it asks
+    // about instead of in a directory nobody chose.
+    const adopted = await this.adoptProject(ticket)
+    ticket = adopted.ticket
     const source = sourceTrigger(this.host, ticket)
     const workspace = ticket.execution?.directory ?? ''
     if (!current()) return
@@ -622,10 +659,11 @@ export class DshExecutor implements Executor {
     const card = told || !source ? undefined : await this.triggerCard(ticket, source.id)
     if (!current()) return
     const batch = told ? [] : batchOf(this.host, ticket).map(batchLine)
-    const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried })
+    const adoption = adopted.notice ? { note: adopted.notice } : {}
+    const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried, ...adoption })
       : JSON.stringify({ ticket_id: ticket.id, title: ticket.title, ...(brief ? { assignment: brief } : {}),
         ...(read ? { assignment_chars: chars, assignment_read: read } : {}), ...(card ? { trigger: card } : {}),
-        ...(batch.length ? { batch } : {}), ...retried })
+        ...(batch.length ? { batch } : {}), ...retried, ...adoption })
     const requestId = later ? `assignment:${ticket.id}:${assignment.id}` : first
     await this.host.sessions.prompt(sessionId, requestId, text, 'queue',
       () => { if (!current()) throw new Error('Launch authorization changed before worker delivery') },
@@ -697,6 +735,20 @@ export class DshExecutor implements Executor {
    * running assignments and re-queues pending launches (which earlier versions may have kept outside the effect queue),
    * while failed launches (`waitsForPerson`) wait for a person's message or a retry.
    */
+  /**
+   * Whether a stored Session records `directory` as its working directory. DSH keeps Sessions after the Ticket that ran in one
+   * ends, and opening one whose directory is gone fails with the missing directory, so such a directory outlives its Ticket.
+   */
+  private async sessionUses(directory: string): Promise<boolean> {
+    const target = resolve(directory)
+    const stored = await this.host.context.sessionPersistence.list().catch((error: unknown) => {
+      // An unreadable Session store cannot prove that nothing points here, so the directory is kept.
+      this.host.context.logger.warn('dsh-superagent could not list stored sessions, keeping %s: %s', directory, String(error))
+      return undefined
+    })
+    if (!stored) return true
+    return stored.some(snapshot => !!snapshot.header.cwd && resolve(snapshot.header.cwd) === target)
+  }
   resume(): void {
     // Launch pending tickets oldest first (in acceptance order).
     for (const ticket of this.host.store.tickets.open().sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
@@ -710,7 +762,21 @@ export class DshExecutor implements Executor {
       }
       else if (latest?.state === 'pending' && !waitsForPerson(ticket)) this.start(ticket, latest)
     }
+    // A directory the cleanup removed while the process ran would leave the Ticket's Session pointing at nothing, so every open
+    // Ticket's directory is made to exist again before one is opened.
+    void this.reconcile()
     this.sweep()
+  }
+  /** Rebuilds the directory of every open Ticket that lost it: nothing else creates one for a Ticket that never launches again. */
+  private async reconcile(): Promise<void> {
+    for (const ticket of this.host.store.tickets.open()) {
+      // A Ticket whose launch never started has no directory by the Executor's own doing: a retry prepares one afresh, and
+      // creating an empty one here would make that retry skip its prepare command.
+      if (!ticket.assignments.some(assignment => assignment.startedAt)) continue
+      try { await this.ensureDirectory(ticket) } catch (error) {
+        this.host.context.logger.warn('dsh-superagent could not restore the directory of ticket %s: %s', ticket.id, String(error))
+      }
+    }
   }
   /**
    * Removes the worktrees no open ticket uses, now and every few hours: a ticket's end starts a wait for some of them, so
