@@ -148,6 +148,76 @@ it('lists the settings groups stages first, opens each stage\'s group from its s
   expect(document.querySelector('.dt-settings-link[aria-current="page"]')?.textContent).toBe(zh['promptPart.runtime/work'])
 })
 
+it('opens a folder picker beside the work root, lists one directory at a time, and fills the field without saving', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  const root = () => field<HTMLInputElement>(zh.executionDirectory)
+  const shown = () => document.querySelector('.dt-folder-path')?.textContent
+  expect(root().value).toBe('')
+  // An empty root asks the host to start where the setting would take effect: the configured root, else home.
+  await click(zh.folderPickerOpen)
+  expect(shown()).toBe('/home/person')
+  expect(all('.dt-folder-entry').map(entry => entry.textContent)).toEqual(['alpha', 'beta'])
+  await click(find('alpha', '.dt-folder-entry'))
+  expect(shown()).toBe('/home/person/alpha')
+  expect(all('.dt-folder-entry').map(entry => entry.textContent)).toEqual(['nested'])
+  // The parent is one step up, and the listing follows the path rather than staying on the directory that was opened.
+  await click(zh.folderPickerUp)
+  expect(shown()).toBe('/home/person')
+  await click(find('alpha', '.dt-folder-entry'))
+  await click(zh.folderPickerChoose)
+  expect(document.querySelector('.dt-folder-picker')).toBeNull()
+  expect(root().value).toBe('/home/person/alpha')
+  // Choosing is a draft edit: the setting changes only through the ordinary save, which has not run.
+  expect(server.requests.some(request => request.method === 'PUT')).toBe(false)
+  expect(server.settings.executor.directory).toBe('')
+})
+
+it('says in the folder picker that a directory is empty and that a long listing was cut, instead of a blank list', async () => {
+  server.browse = path => {
+    const entries = (here: string, names: string[]) => ({ path: here, parent: '/srv', entries: names.map(name => ({ name,
+      path: `${here}/${name}` })) })
+    if (path === undefined || path === '/srv') return entries('/srv', ['big', 'empty'])
+    if (path === '/srv/empty') return entries('/srv/empty', [])
+    // What the host sends for a directory of more than its limit: the first entries, and that it cut the rest.
+    return { ...entries('/srv/big', Array.from({ length: 200 }, (_, index) => `dir-${index}`)), truncated: true }
+  }
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(zh.folderPickerOpen)
+  await click(find('empty', '.dt-folder-entry'))
+  expect(document.querySelector('.dt-folder-picker')?.textContent).toContain(zh.folderPickerEmpty)
+  expect(all('.dt-folder-entry')).toHaveLength(0)
+  await click(zh.folderPickerUp)
+  await click(find('big', '.dt-folder-entry'))
+  expect(all('.dt-folder-entry')).toHaveLength(200)
+  expect(document.querySelector('.dt-folder-picker')?.textContent).toContain(zh.folderPickerTruncated.replaceAll('{count}', '200'))
+})
+
+it('says in the folder picker why a directory cannot be read, and still lets a person step up out of it', async () => {
+  server.browse = path => path === '/srv'
+    ? { path: '/srv', parent: '/', entries: [{ name: 'work', path: '/srv/work' }] }
+    : { path: '/srv/gone', parent: '/srv', entries: [], problem: '/srv/gone does not exist' }
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(zh.folderPickerOpen)
+  const dialog = () => document.querySelector('.dt-folder-picker')!
+  expect(dialog().querySelector('.dt-folder-path')?.textContent).toBe('/srv/gone')
+  expect(dialog().querySelector('[role="alert"]')?.textContent)
+    .toBe(zh.folderPickerProblem.replace('{detail}', '/srv/gone does not exist'))
+  // A directory that cannot be listed cannot be chosen either, and a blank list would hide both facts.
+  expect(find(zh.folderPickerChoose).hasAttribute('disabled')).toBe(true)
+  expect(all('.dt-folder-entry')).toHaveLength(0)
+  await click(zh.folderPickerUp)
+  expect(dialog().querySelector('.dt-folder-path')?.textContent).toBe('/srv')
+  expect(dialog().querySelector('[role="alert"]')).toBeNull()
+  expect(all('.dt-folder-entry').map(entry => entry.textContent)).toEqual(['work'])
+  expect(find(zh.folderPickerChoose).hasAttribute('disabled')).toBe(false)
+})
+
 it('says on the Execution settings which plugin or MCP server did not mount, and why, so a log line is not the only trace', async () => {
   // Two hours ago: far enough back to read as a past attempt, close enough to stay in the
   // relative form this test checks. A fixed date would drift into an absolute one.
