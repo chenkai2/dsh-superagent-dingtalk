@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { dirname, join } from 'node:path'
@@ -58,7 +58,7 @@ async function api(method: string, path: string): Promise<{ status: number; body
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
-let agents: Map<string, { id: string; status: string; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }; cancel: ReturnType<typeof vi.fn>; inject: ReturnType<typeof vi.fn> }>
+let agents: Map<string, { id: string; cwd?: string; status: string; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }; cancel: ReturnType<typeof vi.fn>; inject: ReturnType<typeof vi.fn> }>
 const runTool = async (sessionId: string, name: string, args: unknown) => {
   const tool = tools.get(sessionId)?.get(name)
   if (!tool) throw new Error(`Tool ${name} is not registered for ${sessionId}`)
@@ -171,7 +171,8 @@ beforeEach(async () => {
   restricts = new Map()
   deliveries = vi.fn()
   controller = {
-    create: vi.fn(async ({ sessionId, agentPreset }) => {
+    create: vi.fn(async ({ sessionId, workspaceId, agentPreset }) => {
+      const cwd = workspaceId as string | undefined
       if (agents.has(sessionId)) return
       const agentCtx = new Context()
       const preset = {}
@@ -206,7 +207,7 @@ beforeEach(async () => {
         deliveries({ sessionId, mode, id: message.id, text: message.content.map(block => block.type === 'text' ? block.text : '').join('') })
         agents.get(sessionId)!.status = 'running'
       })
-      agents.set(sessionId, { id: sessionId, ctx: agentCtx, inbox, followup: deliver('queue'), steer: deliver('steer'), status: 'idle', inject: vi.fn(), session: { id: sessionId, header: { agentPreset }, snapshotEvents: () => modelEvents, requestHeader: () => undefined, append: vi.fn((type: string, data: unknown) => { modelEvents.push({ type, data }) }) }, cancel: vi.fn(), whenIdle: async () => {} } as never)
+      agents.set(sessionId, { id: sessionId, ...(cwd ? { cwd } : {}), ctx: agentCtx, inbox, followup: deliver('queue'), steer: deliver('steer'), status: 'idle', inject: vi.fn(), session: { id: sessionId, header: { agentPreset }, snapshotEvents: () => modelEvents, requestHeader: () => undefined, append: vi.fn((type: string, data: unknown) => { modelEvents.push({ type, data }) }) }, cancel: vi.fn(), whenIdle: async () => {} } as never)
       bindScopeParent(agents.get(sessionId)!, preset)
     }),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(async id => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }), rename: vi.fn(async () => {}),
@@ -214,7 +215,8 @@ beforeEach(async () => {
     inspect: vi.fn(async () => ({ events: [] })),
   }
   jobs = jobRegistry()
-  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
+  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })),
+      list: vi.fn(async () => [...agents.values()].map(agent => ({ header: { id: agent.id, ...(agent.cwd ? { cwd: agent.cwd } : {}) }, revision: 0 }))) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT(), OTHER(), BOT()]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store); store.close()
@@ -778,6 +780,41 @@ it('retries only a failed, blocked or undelivered ticket with a new assignment, 
   expect(unjudged()).toEqual([])
 })
 
+it('keeps a finished ticket\'s directory while its worker Session still exists', async () => {
+  const { ticket } = await acceptedTicket()
+  await runtime.idle()
+  const directory = ticket.execution!.directory
+  runtime.engine.stopTicket(ticket.id)
+  await vi.waitFor(() => expect(runtime.store.tickets.get(ticket.id)!.ended).toBeDefined(), { timeout: 5000 })
+  // The sweep is what would take the directory away, and it runs on start and on a timer.
+  const sweep = vi.spyOn(Worktrees.prototype, 'sweep')
+  const ran = async (): Promise<{ removed: string[] }> => {
+    const calls = sweep.mock.calls.length
+    runtime.executor.resume()
+    await vi.waitFor(() => expect(sweep.mock.calls.length).toBeGreaterThan(calls), { timeout: 5000 })
+    return await sweep.mock.results.at(-1)!.value as { removed: string[] }
+  }
+  expect((await ran()).removed).toEqual([])
+  expect(existsSync(directory)).toBe(true)
+  // Its Session is deleted: nothing can be opened there any more, so the sweep takes the directory away.
+  agents.delete(`worker-${ticket.id}`)
+  expect((await ran()).removed).toEqual([directory])
+  expect(existsSync(directory)).toBe(false)
+})
+
+it('rebuilds an open ticket\'s directory when the plugin starts', async () => {
+  const { ticket } = await acceptedTicket()
+  await runtime.idle()
+  // The work failed and waits for a person, so a restart launches nothing for it; only the reconciliation can act.
+  await runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'failed', summary: 'offline' })
+  const directory = ticket.execution!.directory
+  rmSync(directory, { recursive: true, force: true })
+  await restart()
+  await runtime.ready
+  // Only the startup reconciliation can put it back, because no launch and no sweep creates a directory.
+  await vi.waitFor(() => expect(existsSync(directory)).toBe(true), { timeout: 5000 })
+})
+
 it('links Channels and Threads for people, finds tickets by a bare PR number, and keeps ended subscriptions out of the default Thread filter', async () => {
   const { ticket } = await acceptedTicket(feishu('1', '@_user_1 修一下回归', { mentions: [{ id: 'ou_bot', key: '@_user_1', name: 'dsh-superagent' }] }))
   const home = `feishu:${CHAT}:om_1`
@@ -1306,11 +1343,15 @@ describe('ticket workspaces', { timeout: 30_000 }, () => {
     expect(withProject).toMatchObject({ DSH_SUPERAGENT_PROJECT: 'acme/widgets', DSH_SUPERAGENT_PROJECT_PATH: join(directory, 'projects', 'widgets') })
   })
 
-  it('removes a ticket\'s directory once it ends with no pull request to keep it for', async () => {
+  it('removes a ticket\'s directory once it ends with no pull request to keep it for, after its Session is gone', async () => {
     const { ticket, sessionId } = await acceptedTicket()
     const target = runtime.store.tickets.get(ticket.id)!.execution!.directory
     await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'done locally' })
     expect(runtime.store.tickets.get(ticket.id)!.ended).toMatchObject({ outcome: 'completed' })
+    // The Session still records the directory, so opening that Session must keep working; deleting the Session releases it.
+    await vi.waitFor(() => expect(existsSync(target)).toBe(true))
+    agents.delete(sessionId)
+    runtime.executor.resume()
     await vi.waitFor(() => expect(existsSync(target)).toBe(false))
   })
 })
@@ -2210,6 +2251,78 @@ describe('project-scoped execution wiring', { timeout: 30_000 }, () => {
     const failed = runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.report
     expect(failed).toMatchObject({ state: 'failed', summary: expect.stringContaining('main copy of widgets') })
     expect(failed!.summary).toContain('work belongs in')
+  })
+
+  /**
+   * A Ticket from before projects were recorded: accepted while no index existed, so it records no project and works in a
+   * neutral directory under the state root, and its worker reported it done.
+   */
+  const legacyTicket = async (id: string, text: string, extra?: { file?: string }) => {
+    const trigger = feishu(id, text)
+    await receive(trigger)
+    const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy', acknowledgement: '收到。' })
+    const accepted = runtime.store.tickets.get((result.ticket as { ticket_id: string }).ticket_id)!
+    expect(accepted.project).toBeUndefined()
+    await runtime.idle()
+    const neutral = accepted.execution!.directory
+    if (extra?.file) writeFileSync(join(neutral, extra.file), 'left behind\n')
+    const { writeRoot: _writeRoot, ...execution } = accepted.execution!
+    runtime.store.tickets.save({ ...accepted, execution })
+    await runTool(`worker-${accepted.id}`, 'orchestrator_report', { state: 'ready', summary: 'done' })
+    return { ticket: runtime.store.tickets.get(accepted.id)!, neutral }
+  }
+  /** The next person's message on the Ticket's Thread wakes it, which is where an unrecorded project is resolved. */
+  const wake = async (id: string) => {
+    await receive(feishu(id, '再看一下这个', { root_id: `om_${Number(id.replace(/\D/g, '')) - 1}` }))
+    await runtime.idle()
+    return runtime.store.tickets.list().at(-1)!
+  }
+
+  it('gives a Ticket woken from before project resolution its project, and moves it to the project', async () => {
+    const { ticket } = await legacyTicket('60', '@bot 小部件 的按钮文案改一下')
+    index()
+    const name = ticket.execution!.name
+    gitAnswers(join(projectPath(), '.worktrees', name))
+    answers[`git -C ${projectPath()} rev-parse --show-toplevel`] = `${projectPath()}\n`
+    answers[`git -C ${projectPath()} rev-parse --git-common-dir`] = `${join(projectPath(), '.git')}\n`
+    const woken = await wake('61')
+    // Its own words name the project, so the worker finally works beside that code: the Session moves to the main copy and the
+    // writes go to the Ticket's own worktree.
+    expect(woken.project).toMatchObject({ name: 'widgets' })
+    expect(woken.execution!.directory).toBe(projectPath())
+    expect(woken.execution!.writeRoot).toBe(join(projectPath(), '.worktrees', name))
+    expect(woken.execution!.directory).not.toBe(ticket.execution!.directory)
+  })
+
+  it('leaves a Ticket\'s old directory alone when it holds work, and says where the code is', async () => {
+    const { ticket, neutral } = await legacyTicket('62', '@bot 小部件 的按钮文案改一下', { file: 'notes.md' })
+    index()
+    const name = ticket.execution!.name
+    gitAnswers(join(projectPath(), '.worktrees', name))
+    const woken = await wake('63')
+    expect(woken.project).toMatchObject({ name: 'widgets' })
+    expect(woken.execution!.directory).toBe(neutral)
+    expect(woken.execution!.writeRoot).toBe(join(projectPath(), '.worktrees', name))
+    // The worker is told, in the message it wakes on, that the code is somewhere else.
+    const texts = deliveries.mock.calls.map(([call]) => call as { sessionId: string; text: string })
+      .filter(call => call.sessionId === `worker-${ticket.id}`).map(call => call.text)
+    expect(texts.some(text => text.includes('still works in its old directory'))).toBe(true)
+    expect(texts.some(text => text.includes(join(projectPath(), '.worktrees', name)))).toBe(true)
+  })
+
+  it('changes nothing for a Ticket that already records its project', async () => {
+    index()
+    const trigger = feishu('64', '@bot 小部件 的按钮文案改一下')
+    await receive(trigger)
+    const result = await route({ kind: 'accept', trigger_id: trigger.id, title: '改按钮文案', worktree_name: 'rename-copy',
+      acknowledgement: '收到。', project: 'widgets' })
+    const accepted = runtime.store.tickets.get((result.ticket as { ticket_id: string }).ticket_id)!
+    await runtime.idle()
+    const before = runtime.store.tickets.get(accepted.id)!
+    await receive(feishu('65', '再看一下', { root_id: 'om_64' }))
+    await runtime.idle()
+    const after = runtime.store.tickets.get(accepted.id)!
+    expect({ project: after.project, execution: after.execution }).toEqual({ project: before.project, execution: before.execution })
   })
 
   it('rebuilds a project worktree the cleanup removed before resuming its worker', async () => {

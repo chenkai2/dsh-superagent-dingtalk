@@ -72,7 +72,11 @@ The worktree is verified on every launch, not only when it was created, because 
 
 ### Cleaning up a Ticket directory
 
-A Ticket's Session must always have a directory to start in: a launch and a resume both ensure the Ticket's worktree exists before a turn runs, rebuilding a worktree the cleanup removed through the same prune, remove and add path a launch uses, and creating a neutral directory empty. A Project's own main copy is never created: if it is gone, the session fails with that reason instead.
+A Ticket's Session must always have a directory to start in. A launch and a resume both ensure the Ticket's worktree exists before a turn runs, rebuilding a worktree the cleanup removed through the same prune, remove and add path a launch uses, and creating a neutral directory empty; a Project's own main copy is never created, and if it is gone the session fails with that reason instead. Startup reconciles every open Ticket the same way, because a Ticket that never launches again — one waiting for a person, or idle — would otherwise keep a Session pointing at nothing.
+
+A Ticket accepted before projects were recorded gets one when it is woken to run again: its own words are resolved once, through the same resolver, and the record keeps the project and a `writeRoot`. Its old directory moves to the Project's main copy only when that directory is one this module owns and holds nothing; otherwise the Ticket keeps the old directory, because whoever worked there would look for that work where it is, and the message it wakes on says that the code is at `writeRoot`. A Ticket that already records a project is never re-resolved.
+
+A directory a stored Session still records as its working directory is never deleted, whatever the expiry says: DSH keeps Sessions after the Ticket that ran in one ends, and a Session whose directory is gone cannot be opened, from the panel or by recovery. The cleanup and the sweep both ask the Session store first. Deleting such a Session is what releases its directory, and the expiry rules then apply as usual; this bounds disk use by the Sessions an installation keeps rather than by elapsed time, and it is why an ended Ticket's directory usually outlives the Ticket.
 
 A Ticket's directory is removed after the ticket ends, outside the ending transaction: the end runs inside a database transaction, where a file cannot be deleted and a rollback would leave the worktree gone. A launch waits for a cleanup that runs, so a Ticket a person resumed prepares its directory after the removal instead of beside it.
 
@@ -80,7 +84,7 @@ A directory is kept while the Ticket is live, except for `failed` work: a person
 
 Its branches are never deleted, `agent/<name>` among them: it is the root of the Ticket's pull request.
 
-Cleanup runs at startup and every six hours, and a failure is logged and counted on the Executor instance: it never changes a Ticket's outcome. The startup sweep also removes the registrations of the directories it deleted. It clears only two layers: the direct children of `<stateDir>/worktrees`, and the direct children of a known Project's `.worktrees` directory. A Project's main copy, a directory beside one of those layers, and a registration outside them are the operator's and are left alone; an unregistered directory is removed only when its own `.git` file says it was a ticket worktree.
+Cleanup runs at startup and every six hours, and a failure is logged and counted on the Executor instance: it never changes a Ticket's outcome. Neither passes touch a directory a stored Session records as its working directory. The startup sweep also removes the registrations of the directories it deleted. It clears only two layers: the direct children of `<stateDir>/worktrees`, and the direct children of a known Project's `.worktrees` directory. A Project's main copy, a directory beside one of those layers, and a registration outside them are the operator's and are left alone; an unregistered directory is removed only when its own `.git` file says it was a ticket worktree.
 
 ### The project index
 

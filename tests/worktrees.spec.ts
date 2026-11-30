@@ -373,3 +373,23 @@ describe('a project ticket directory beside the project\'s own copy', { timeout:
     expect((await stat(join(portal.path, '.worktrees', 'stray.txt'))).isFile()).toBe(true)
   })
 })
+
+describe('a directory a stored Session still works in', { timeout: 30_000 }, () => {
+  it('is kept by the cleanup and the sweep, and removed once nothing points there', async () => {
+    const portal = await project(root, 'portal.example.com')
+    const directory = worktreePath(stateDir, 'work-abc', portal)
+    await worktrees.create(portal, directory)
+    const now = new Date('2026-11-27T00:00:00.000Z')
+    const ended = ticket(directory, { project: portal, ended: { at: now.toISOString(), by: 'executor', outcome: 'completed' },
+      assignments: [{ id: 'a1', state: 'ended', createdAt: now.toISOString(), report: { state: 'ready', summary: 'done', at: now.toISOString() } }] })
+    let used = true
+    const keeping = new Worktrees({ stateDir, run, kept: async () => used })
+    // The Ticket ended, and the expiry alone would remove the directory; the Session that records it decides otherwise.
+    await keeping.release(ended, now)
+    expect((await stat(directory)).isDirectory()).toBe(true)
+    expect((await keeping.sweep([ended], now)).removed).toEqual([])
+    // Nothing records it any more, so the same sweep may take it.
+    used = false
+    expect((await keeping.sweep([ended], now)).removed).toEqual([directory])
+  })
+})
