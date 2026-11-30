@@ -3,6 +3,15 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.42 — 2026-11-30
+
+### Fixed
+
+- **目录迁移后仍复用旧 Session**：工单的 `execution.directory` 从旧位置迁到项目根后，已有 Session 的 cwd 不会跟着变，
+  下一次唤醒恢复它就用旧路径 → `working-directory does not exist`（实测一条消息先失败一次、重试才成功）。
+  现在迁移时结束该工单仍 live 的 assignment，下一次执行新建 assignment 与新 Session。
+- **完成的工单其工作树被删掉，导致下次回复再失败一次**：清理改为保留仍有 Session 在其中工作的目录。
+
 ## 0.0.41 — 2026-11-30
 
 ### Fixed
