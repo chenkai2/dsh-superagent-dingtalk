@@ -369,6 +369,12 @@ export interface Execution {
    * same directory as `directory` when it has none. The main copy is readable from the Session, never writable.
    */
   writeRoot?: string
+  /**
+   * How many times this Ticket's working directory moved. DSH keeps a Session's working directory from its creation, so a
+   * Session made for an earlier directory cannot be reused: the worker Session id carries this number, and a move increments it
+   * so the next run creates a Session of its own instead of resuming one that points at the old path.
+   */
+  sessionEpoch?: number
   assignment: string
 }
 
