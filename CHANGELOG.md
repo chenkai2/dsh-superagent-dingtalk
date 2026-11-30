@@ -3,6 +3,16 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.41 — 2026-11-30
+
+### Fixed
+
+- **发布流水线被一条随时间腐烂的测试挡住**：`panel-settings.spec.tsx` 的夹具把挂载失败时间写死成 11/26，
+  而界面在超过阈值后把相对时间（「3 小时前」）改渲染成绝对日期（「11月26日 15:00」），断言要求「…前」，
+  于是从发布当天起每天都失败。夹具改成相对当前时间（两小时前），断言不变——断言放宽等于放过时间显示坏掉。
+
+    0.0.40 因这条失败**从未发布到 npm**；本版包含 0.0.40 的全部改动。
+
 ## 0.0.40 — 2026-11-30
 
 ### Fixed
