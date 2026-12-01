@@ -302,6 +302,38 @@ describe('assessment outcomes', () => {
   })
 })
 
+describe('repository management rule', () => {
+  /** The group message that was turned away: a repository link, a member to add and the role it needs. */
+  const REAL = 'https://git.internal.example/vas/biz/item-center.git 加下shengfu权限，maintainer 本地目录item.e.weibo.com'
+  const settings = () => SettingsSchema.parse({ eval: { mode: 'auto' } })
+  const direction = { implementation_requested: true, target_basis: 'specified' as const, requires_design_decision: false, evidence: REAL }
+  /** The judgement a model returns for `REAL`, with `matched` naming the only rule it matches. */
+  const assessment = (current: Settings, matched: string) => ({ decision: 'accept' as const,
+    rule_assessments: current.policy.rules.filter(rule => rule.enabled).map(rule => ({ rule_id: rule.id, matched: rule.id === matched,
+      reason: rule.id === matched ? 'it asks to add a maintainer to that repository' : 'not this kind of work' })),
+    direction, title: '给 item-center 加 maintainer', scope: '仓库成员与权限', reason: 'explicit request to add a maintainer',
+    intent_evidence: REAL, worktree_name: 'item-center-maintainer' })
+
+  it('ships enabled and names every repository action it covers, with no code diff required', () => {
+    const rule = settings().policy.rules.find(item => item.id === 'repository')
+    expect(rule).toMatchObject({ id: 'repository', name: 'Repository management', enabled: true })
+    for (const phrase of ['who is on it and with which permission role', 'branch and tag protection', 'webhooks', 'repository settings',
+      'merge-request templates', 'CI configuration', 'releases and tags', '即使不产生任何代码 diff', '加下某人的权限',
+      'read-only question', 'name the missing tool and permission']) expect(rule!.instruction).toContain(phrase)
+  })
+
+  it('accepts that request under the rule, at explicit strength, and gives no rule to a read-only question', () => {
+    const auto = settings()
+    // Explicit strength is the mandate a person's addressed request earns; the assessment accepts it under the rule.
+    expect(assessmentOutcome(assessment(auto, 'repository'), auto, 'explicit')).toMatchObject({ kind: 'accept', rules: ['repository'] })
+    // The same request as an unaddressed group message is the assessment path, accepted in auto mode under the rule.
+    expect(assessmentOutcome(assessment(auto, 'repository'), auto, 'inferred')).toMatchObject({ kind: 'accept', rules: ['repository'] })
+    expect(settingsPolicy(auto, sources).admitsInferred(['repository'])).toBe(true)
+    // "看看这个仓库有多少 star" judges no rule matched, so it is ignored instead of becoming work.
+    expect(assessmentOutcome(assessment(auto, ''), auto, 'inferred')).toMatchObject({ kind: 'ignore', reason: { code: 'noRuleMatched' } })
+  })
+})
+
 describe('admission table settings', () => {
   it('refuses an explicit cell for messages that do not address the agent, in the settings and in a submitted Policy', () => {
     for (const cell of ['listedUnaddressed', 'unlistedUnaddressed']) {

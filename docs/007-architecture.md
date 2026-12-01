@@ -144,6 +144,8 @@ Trigger and Thread `meta` belong to the Source. The core does not interpret them
 
 `assessmentOutcome(assessment, settings, strength)` converts the model's assessment to an Engine outcome. It requires a judgement for every enabled rule, settled direction, a matching rule and evidence of intent. Outside auto mode, an inferred accept becomes a “would accept” record.
 
+`DEFAULT_RULES` holds the three built-in rules: `copy` (copy fixes), `visual` (visual fixes) and `repository` (repository management). The last covers actions on a repository itself rather than its code — members and permission roles, branch and tag protection, webhooks, settings, merge-request templates, CI configuration, releases and tags — and its instruction says an explicit request matches even without a code diff while a read-only question does not. `mandateInstructions` in `src/executor/dsh.ts` and `prompts/work.md` tell an Executor to run such an action with the available CLI and to name the missing binary, token scope or role instead of reporting it out of scope.
+
 `policyEffects(tickets, old, now, scope)` identifies which open Tickets a change affects and how. `Engine.policyChanged` notifies only those Tickets. `policyVersion` hashes rules, accept mode and the Sources' Policy parts, including bot lists.
 
 ### Store

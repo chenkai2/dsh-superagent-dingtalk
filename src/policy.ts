@@ -65,6 +65,9 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
 const DEFAULT_RULES = [
   { id: 'copy', name: 'Copy fixes', enabled: true, instruction: 'Explicit requests to correct a typo, wording, punctuation or existing translation. Preserve product promises and business meaning.' },
   { id: 'visual', name: 'Visual fixes', enabled: true, instruction: 'Explicit implementation requests for local spacing, alignment, overflow or styling, with a specified target or an objectively established existing standard/correct state to restore. Locating an element or calling it inconsistent, unattractive or hard to understand does not establish a target. Do not invent visual style, information hierarchy, rendering or interaction decisions. No redesign, new interaction or behavior. A known spacing defect does not authorize adjacent undefined restyling; assess only a clearly separable authorized scope. If direction or scope is unsettled, observe only: no acknowledgement, worker or unsolicited question.' },
+  { id: 'repository', name: 'Repository management', enabled: true, instruction: 'Explicit requests to manage a repository itself rather than change its code: who is on it and with which permission role, branch and tag protection, webhooks, repository settings, merge-request templates, CI configuration, releases and tags. '
+    + '明确要求对某个仓库做这类动作即命中本条，即使不产生任何代码 diff（例如“加下某人的权限”“把他设成 maintainer”“加个 webhook”“发个 tag”）。'
+    + 'A read-only question ("how many stars does this repository have") is not a request. A request that needs a maintainer/owner role or a token still matches: attempt it, and name the missing tool and permission when it cannot be done.' },
 ]
 /** An assessment rule; its instruction may also specify PR reviewers and whether to wait for their approval. */
 export const RuleSchema = z.object({ id: RuleIdSchema, name: z.string().trim().min(1).max(LIMITS.ruleName), enabled: z.boolean(),

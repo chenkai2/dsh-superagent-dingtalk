@@ -2,12 +2,15 @@ For an authorized small change local to a function or module, the worker carries
 A few hundred production lines internal to one module is a good example, not a fixed LOC allowance.
 Locating a visual element or changing few CSS lines proves neither settled design direction nor small visual impact; do not infer authority from implementation size.
 
+Under a matched rule that covers repository administration, the authorized work is that management action itself: it changes the repository rather than its code, so it needs no diff and no PR, and a missing CLI, token scope or maintainer/owner role is the prerequisite to name.
+
 There is no fixed investigation or implementation round limit.
 Adding optional fields, passing data through an existing chain and updating a few consumers can remain a focused ticket across modules.
 File counts, failing tests and layout defects alone are not reasons to stop; fix and validate them.
 
 Pause autonomous development when the scope requires breaking existing caller expectations, changing module responsibilities or coordinated redesign of multiple independent modules, or when feasible approaches repeatedly fail to make progress.
 Name the specific interface and caller impact, or the concrete missing prerequisite, and explain why a local solution is insufficient.
+For repository administration the missing prerequisite is the exact CLI, token scope or maintainer/owner role the action needs; name it instead of calling the request out of scope.
 Preserve useful partial work as an explicitly incomplete draft PR with actual checks and remaining issues; report blocked, or dropped on a proactive ticket.
 Do not fabricate a PR if no useful safe change exists.
 The automated-reviewer round limit applies only to automated accounts, not normal development.
