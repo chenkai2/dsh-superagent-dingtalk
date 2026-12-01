@@ -383,9 +383,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/feishu-channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
 | `src/sources/dingtalk.ts` | The DingTalk Source kind: settings, admission rows, and the plugin entry that starts its transports |
 | `src/sources/dingtalk-config.ts` | The DingTalk settings schema, and the accessors that group its flat fields |
-| `src/sources/dingtalk-trigger.ts` | DingTalk message normalization into Triggers, and the time and channel helpers |
+| `src/sources/dingtalk-trigger.ts` | DingTalk message normalization into Triggers, the time and channel helpers, and `addressedTo`, the dispatch-name match both transports use |
 | `src/sources/dingtalk-loops.ts` | DingTalk reception: the Stream connection and the `dws` poll loop |
-| `src/sources/dingtalk-stream.ts` | The Stream long connection that receives messages addressed to an application robot |
+| `src/sources/dingtalk-stream.ts` | The Stream long connection that receives messages addressed to an application robot, and `streamInput`, which counts the configured dispatch names beside the platform's own mention |
 | `src/sources/dingtalk-dws.ts` | Reading a conversation and posting as a bot through the operator's `dws` CLI |
 | `src/sources/dingtalk-read.ts` | The DingTalk thread context reader |
 | `src/sources/dingtalk-channel.ts` | The DingTalk Channel: bot-signed Markdown, `sent` or `gone` |

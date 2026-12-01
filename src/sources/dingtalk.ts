@@ -10,12 +10,12 @@ import { dingtalkThreadContext } from './dingtalk-read.ts'
 import { sourceContext } from './host.ts'
 import type { Localized, SourceKind } from './kind.ts'
 
-export { SOURCE, dingtalkChannel, dingtalkThreadId, dingtalkTime, dingtalkTrigger, dingtalkTriggerId } from './dingtalk-trigger.ts'
+export { addressedTo, SOURCE, dingtalkChannel, dingtalkThreadId, dingtalkTime, dingtalkTrigger, dingtalkTriggerId } from './dingtalk-trigger.ts'
 export type { DingtalkMessageInput, StreamMessage } from './dingtalk-trigger.ts'
 export { StreamMessageSchema, streamText } from './dingtalk-trigger.ts'
 export { DingtalkConfigSchema, dwsOf, streamOf } from './dingtalk-config.ts'
 export type { DingtalkConfig, DingtalkGroup } from './dingtalk-config.ts'
-export { addressedTo, runDingtalk } from './dingtalk-loops.ts'
+export { runDingtalk } from './dingtalk-loops.ts'
 export { DingtalkStream } from './dingtalk-stream.ts'
 
 const SOURCE = 'dingtalk'
@@ -34,8 +34,8 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
   schema: DingtalkConfigSchema,
   fields: [
     { key: 'mentionNames', type: 'rows', label: { zh: '派活标记（@ 哪些名字算派活）', en: 'Dispatch markers (whose @ counts as dispatching work)' },
-      hint: { zh: '只有 @ 了这些名字的消息才算“派活”，其余消息当作讨论或对当前工单的追问，进已有工单而不会新建。dws 读到的消息没有结构化的 @ 信息，只能按文本里的“@名字”判断。可以填机器人在群里的显示名；**没配 Stream 机器人、群里没有机器人可 @ 时，填你自己的名字**——那时 @ 自己就是派活方式。',
-        en: 'Only a message that addresses one of these names dispatches work; every other message counts as discussion or a follow-up and joins the existing ticket instead of opening one. A message read by dws carries no structured mention, so "@name" in the text is the only signal. Enter the robot\'s display name in the group, or your own name when the group has no robot to address: addressing yourself is then how work is dispatched.' },
+      hint: { zh: '只有 @ 了这些名字的消息才算“派活”，其余消息当作讨论或对当前工单的追问，进已有工单而不会新建。**dws 和 Stream 两条通道都按这份名单判断**：dws 读到的消息没有结构化的 @ 信息，只能按文本里的“@名字”判断；Stream 那边平台只报“机器人有没有被 @”，所以填在名单里的名字（包括你自己）@ 了也算派活。可以填机器人在群里的显示名；**没配 Stream 机器人、群里没有机器人可 @ 时，填你自己的名字**——那时 @ 自己就是派活方式。',
+        en: 'Only a message that addresses one of these names dispatches work; every other message counts as discussion or a follow-up and joins the existing ticket instead of opening one. **Both transports read this list**: a message read by dws carries no structured mention, so "@name" in the text is the only signal, and Stream receives only whether the robot itself was addressed, so a name here — your own included — counts the same way. Enter the robot\'s display name in the group, or your own name when the group has no robot to address: addressing yourself is then how work is dispatched.' },
       columns: [{ key: 'name', type: 'text', label: { zh: '名字（不含 @）', en: 'Name (without the @)' }, pattern: '.{1,40}' }] },
     { key: 'groups', type: 'rows', label: { zh: '接收的群', en: 'Groups' },
       hint: { zh: '「每条 @」决定这个群怎么用：选「新建工单」时群里每条 @ 都是一件新活，由评估判断它属于哪张工单（判不准会回一句说明）；选「并入本群已有工单」时，本群所有 @ 都交给正在跟这个群的那张工单，适合一个群只讨论一件事。\n\n自动登记：把应用机器人拉进群后，@ 它发一句「启用」（也可以发 开启 / enable / start），本列表会自动加上那个群并回一句确认——只有「能发起工作的钉钉用户」名单里的人发才生效。也可以在这里手选、改接收模式或删除。选“全部消息”时，群里没 @ 机器人的消息也会读到，由策略的接收表决定是否成为候选。',

@@ -6,8 +6,9 @@ import { DingtalkConfigSchema } from '../src/sources/dingtalk-config.ts'
 import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
-import { addressedTo, ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
-import { StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
+import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
+import { streamInput } from '../src/sources/dingtalk-stream.ts'
+import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
   from '../src/sources/dingtalk-trigger.ts'
 import type { OutboundMessage } from '../src/core/index.ts'
 import type { SourceContext } from '../src/sources/host.ts'
@@ -114,6 +115,33 @@ it('flattens the rich text a mention arrives in, and keeps a plain text body', (
   expect(streamText(plain)).toBe('hi')
   // A body this Source cannot read yields no text, so no Trigger is built from it.
   expect(streamText(StreamMessageSchema.parse({ msgId: 'm3', conversationId: 'cid/A', createAt: 1, msgtype: 'picture' }))).toBe('')
+})
+
+/** A group message that addresses a person rather than the robot, as the Stream callback delivers it. */
+const addressedToName = (name: string) => StreamMessageSchema.parse({ msgId: 'm5', conversationId: 'cid/A',
+  conversationType: '2', createAt: 1, msgtype: 'richText', isInAtList: false,
+  content: JSON.stringify({ richText: [{ text: `@${name}` }, { text: ' 看一下这个' }] }) })
+
+it('counts a configured dispatch name as addressing the agent on the Stream path', () => {
+  // The platform reports only whether the robot itself was addressed, so a person's name is the other dispatch signal.
+  const input = streamInput(addressedToName('陈凯'), ['小钉', '陈凯'], 'appkey')
+  expect(input?.mentioned).toBe(true)
+  expect(input?.text).toBe('@陈凯 看一下这个')
+  expect(dingtalkTrigger(input!)?.addressed).toBe('mention')
+  // No names configured leaves the platform's answer standing: nothing about this message changes.
+  expect(streamInput(addressedToName('陈凯'), [], 'appkey')?.mentioned).toBe(false)
+  // A name that is not on the list is still just discussion.
+  expect(streamInput(addressedToName('陈凯'), ['小钉'], 'appkey')?.mentioned).toBe(false)
+})
+
+it('leaves a Stream message the robot was addressed in addressed with no names configured', () => {
+  const addressed = StreamMessageSchema.parse({ msgId: 'm6', conversationId: 'cid/A', conversationType: '2', createAt: 1,
+    msgtype: 'richText', isInAtList: true, content: JSON.stringify({ richText: [{ text: '@小钉 看一下这个' }] }) })
+  expect(streamInput(addressed, [], 'appkey')?.mentioned).toBe(true)
+  // A direct message is addressed by its kind, so a name in its text must not also mark it a mention.
+  const direct = StreamMessageSchema.parse({ msgId: 'm7', conversationId: 'cid/D', conversationType: '1', createAt: 1,
+    msgtype: 'text', text: { content: '@陈凯 帮我看看' } })
+  expect(streamInput(direct, ['陈凯'], 'appkey')?.mentioned).toBe(false)
 })
 
 it('treats a message a tool sent through the operator account as agent output, not as a request', () => {

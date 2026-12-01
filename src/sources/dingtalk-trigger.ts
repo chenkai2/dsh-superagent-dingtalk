@@ -98,6 +98,18 @@ function parseRichText(value: string): { richText?: { text?: string }[] } | unde
   } catch { return undefined /* A body that is not JSON falls through to `text`. */ }
 }
 
+/**
+ * Whether `text` addresses one of the configured names, which is one way a message dispatches work.
+ * The platform reports a structured mention only for the robot itself, so this text match is what carries a person's own
+ * name in a group with no addressable robot.
+ * @param text The message body.
+ * @param names The names to look for.
+ * @returns True when the text names one of them with an `@`.
+ */
+export function addressedTo(text: string, names: readonly string[]): boolean {
+  return names.some(name => name.length > 0 && text.includes(`@${name}`))
+}
+
 /** What a normalized message carries into a Trigger, independent of which transport read it. */
 export interface DingtalkMessageInput {
   messageId: string
@@ -112,7 +124,10 @@ export interface DingtalkMessageInput {
   /** `true` for a person; the history read reports robots as `robot`. */
   human: boolean
   direct: boolean
-  /** Whether the message addresses the agent: always true for a group message the Stream callback delivered. */
+  /**
+   * Whether the message addresses the agent. The history read decides it from the configured names in the text, because it
+   * carries no structural mention; Stream adds those names to the platform's own `isInAtList`.
+   */
   mentioned: boolean
   /** Present on a message the Stream callback delivered; a reply can go there without any sending permission. */
   sessionWebhook?: string | undefined
