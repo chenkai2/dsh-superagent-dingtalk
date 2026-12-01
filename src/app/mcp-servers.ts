@@ -197,8 +197,11 @@ export function profileMcpServers(profileDir: string | undefined, homeDir = proc
 /** One installed plugin, as the settings offer it. */
 export interface InstalledPlugin { name: string; version?: string; description?: string }
 
-/** A package the settings do not offer, with the reason it cannot run inside an Executor. */
-export interface SkippedPlugin { name: string; reason: string }
+/** Why the settings do not offer an installed plugin, as a code the panel words in both languages. */
+export type SkippedPluginCode = 'self'
+
+/** A package the settings do not offer, with the code of the reason it cannot run inside an Executor. */
+export interface SkippedPlugin { name: string; reason: SkippedPluginCode }
 
 /** This package: mounting it into an Executor would start a second orchestrator over the same state directory. */
 const SELF = '@chenkai114/dsh-superagent-dingtalk'
@@ -224,7 +227,7 @@ export function installedPlugins(nodeModules: string | undefined): {
         // A renamed leftover copy keeps the original manifest name, so a mismatch means this is not the installed package.
         // A DSH plugin also declares its composition; an ordinary dependency does not.
         if (manifest.name !== name || !manifest.dsh) continue
-        if (name === SELF) { skipped.push({ name, reason: 'this plugin' }); continue }
+        if (name === SELF) { skipped.push({ name, reason: 'self' }); continue }
         names.push({ name, ...manifest.version ? { version: manifest.version } : {},
           ...manifest.description ? { description: manifest.description } : {} })
       } catch { /* Not a package, or one without a readable manifest. */ }

@@ -85,11 +85,15 @@ it('finds the profile from a package inside its node_modules, and the plugins in
   write(['node_modules', 'lodash', 'package.json'], { name: 'lodash', version: '4.0.0' })
   // A leftover copy keeps the original manifest name, so its directory no longer matches it.
   write(['node_modules', 'plain-plugin.bak-0.0.9', 'package.json'], { name: 'plain-plugin', version: '0.0.9', dsh: {} })
+  // The package's own plugin cannot run inside an Executor, so it is reported by the code of that reason.
+  write(['node_modules', '@chenkai114', 'dsh-superagent-dingtalk', 'package.json'],
+    { name: '@chenkai114/dsh-superagent-dingtalk', version: '0.1.0', dsh: { bundle: {} } })
   // The package itself knows which profile it was installed into, which the host does not export.
   expect(profileFromPath(join(pkg, 'lib'))).toBe(root)
-  const { plugins } = installedPlugins(join(root, 'node_modules'))
+  const { plugins, skipped } = installedPlugins(join(root, 'node_modules'))
   expect(plugins.map(plugin => plugin.name)).toEqual(['@acme/thing', 'plain-plugin'])
   expect(plugins[0]).toMatchObject({ version: '1.2.3' })
+  expect(skipped).toEqual([{ name: '@chenkai114/dsh-superagent-dingtalk', reason: 'self' }])
 })
 
 it('says when a stdio command is not on this machine, so a moved binary is visible', () => {
