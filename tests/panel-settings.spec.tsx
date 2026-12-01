@@ -237,3 +237,30 @@ it('says on the Execution settings which plugin or MCP server did not mount, and
   expect(rows[0]).toMatch(new RegExp(`^dbx${zh['mountFailure.not-configured']} · 已失败 2 次 · .*前the profile no longer configures dbx$`))
   expect(rows[1]).toMatch(new RegExp(`^@acme/memory${zh['mountFailure.not-installed']} · 已失败 1 次 · .*前Cannot find package$`))
 })
+
+it('lists each plugin the settings do not offer with its own reason, instead of one sentence that speaks for all of them', async () => {
+  server.skippedPlugins = [
+    { name: '@chenkai114/dsh-superagent-dingtalk', reason: 'self' },
+    { name: '@acme/legacy-mount', reason: 'not-a-worker-plugin' },
+  ]
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  // Each line carries the reason of that name; the second one is a code this panel has no words for, so it reads as itself.
+  expect(all('.dt-skipped-plugins li').map(row => row.textContent)).toEqual([
+    `@chenkai114/dsh-superagent-dingtalk — ${zh['extrasSkip.self']}`,
+    '@acme/legacy-mount — not-a-worker-plugin',
+  ])
+  // A name the settings do not offer is still not offered for checking, so these rows stay unselectable.
+  expect(all('.dt-picklist input[type="checkbox"]').map(box => box.getAttribute('aria-label'))
+    .filter(label => label?.includes('@chenkai114/dsh-superagent-dingtalk') || label?.includes('@acme/legacy-mount')))
+    .toEqual([])
+})
+
+it('shows the code itself for a skip reason this panel has no words for, rather than dropping the line', async () => {
+  server.skippedPlugins = [{ name: '@acme/legacy-mount', reason: 'retired-mount-point' }]
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  expect(all('.dt-skipped-plugins li').map(row => row.textContent)).toEqual(['@acme/legacy-mount — retired-mount-point'])
+})

@@ -435,8 +435,9 @@ const TEXT = {
   prepareCommandEmpty: ['留空：用引擎建好的目录', 'Empty: the directory as the engine made it'],
   blockedCommands: ['禁止调用的命令', 'Blocked commands'],
   extrasCommandMissing: ['命令不存在，这个服务器起不来', 'command not found, so this server cannot start'],
-  extrasSkipped: ['已过滤 {count} 个不能挂进执行器的插件（本插件自身：挂进去会让执行器再起一个编排器）',
-    'Filtered out {count} plugin that cannot run in the Executor (this plugin: it would start a second orchestrator)'],
+  extrasSkipped: ['已过滤 {count} 个不能挂进执行器的插件', 'Filtered out {count} plugin that cannot run in the Executor'],
+  'extrasSkip.self': ['本插件自身不会挂给 worker：挂进去 worker 就能自己建单，形成递归',
+    'This plugin is not mounted into a worker: a worker that mounted it could file Tickets of its own, which recurses'],
   extrasPluginsNone: ['你的 profile 里没有声明 DSH composition 的包：先装插件，再回来勾选',
     'No package in this profile declares a DSH composition: install a plugin, then come back'],
   extrasServersNone: ['你的 profile 与用户级 patch 里都没有 mcp-client 配置：在 cordis.patch.yml 里加一条 mcp-client，它就会出现在这里',
@@ -853,3 +854,10 @@ export const GLOSSARY_VALUES = {
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap { dshSuperagent: DshSuperagentKey }
 }
+
+/**
+ * Whether the dictionaries word this key, so a code a newer host sends can fall back to the code instead of a bare key.
+ * @param key The key a code composes, such as `extrasSkip.self`.
+ * @returns Whether both languages word it.
+ */
+export function hasWords(key: string): key is DshSuperagentKey { return key in TEXT }

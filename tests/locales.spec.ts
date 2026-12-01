@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import type { EffectKind } from '../src/app/effects.ts'
 import { en, zh, type DshSuperagentKey } from '../src/client/locales.ts'
 import { reasonLabel, type T } from '../src/client/text.ts'
-import type { WorkerMountFailureCode } from '../src/app/mcp-servers.ts'
+import type { SkippedPluginCode, WorkerMountFailureCode } from '../src/app/mcp-servers.ts'
 import { REASONS, USER_ERRORS } from '../src/core/index.ts'
 
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort()
@@ -53,4 +53,12 @@ it('words every mount failure the host records, in both languages', () => {
     'profile-unreadable': true, 'command-missing': true, unavailable: true }
   expect(Object.keys(codes).filter(code => !zh[`mountFailure.${code}` as DshSuperagentKey]
     || !en[`mountFailure.${code}` as DshSuperagentKey])).toEqual([])
+})
+
+it('words every reason the settings do not offer a plugin, so a skipped name says why in both languages', () => {
+  // The panel falls back to the code itself for a reason it has no words for, so a missing entry here is the only way a
+  // reason a person should read ends up as a code. The map is total, so a new code without a case here fails to compile.
+  const codes: Record<SkippedPluginCode, true> = { self: true }
+  expect(Object.keys(codes).filter(code => !zh[`extrasSkip.${code}` as DshSuperagentKey]
+    || !en[`extrasSkip.${code}` as DshSuperagentKey])).toEqual([])
 })

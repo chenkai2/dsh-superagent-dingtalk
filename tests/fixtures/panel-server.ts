@@ -105,6 +105,8 @@ export interface PanelServer {
   down: boolean
   /** Mounts that failed in the running host, as the Execution settings report them. */
   mountFailures?: ApiResponse<'GET executor/extras'>['failures']
+  /** Installed plugins the settings do not offer, each with the code of why, as the host reports them. */
+  skippedPlugins?: ApiResponse<'GET executor/extras'>['skipped']
   /** What the read-only folder browser answers for one asked path, so a test can show a cut or unreadable directory. */
   browse: (path: string | undefined) => ApiResponse<'GET browse'>
   /** Count of responses not yet consumed by the client. */
@@ -323,7 +325,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET sources': { answer: sourceStatuses },
   'GET settings': { answer: settingsView },
   'GET executor/extras': { answer: () => ({ servers: [{ name: 'dbx', transport: 'stdio', target: 'dbx-mcp' }],
-    plugins: [{ name: 'dsh-free-search', version: '0.9.60' }], skipped: [], failures: server.mountFailures ?? [] }) },
+    plugins: [{ name: 'dsh-free-search', version: '0.9.60' }], skipped: server.skippedPlugins ?? [],
+    failures: server.mountFailures ?? [] }) },
   'GET sources/:id/check': { answer: () => ({ ok: true, items: [] }) },
   'GET browse': { query: ['path'], answer: ({ query }) => server.browse(query.path) },
   'POST sources/:id/labels': { answer: () => {
