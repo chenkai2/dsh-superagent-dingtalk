@@ -3,6 +3,28 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.43 — 2026-12-01
+
+### Added
+
+- **执行目录根可以选择**：设置页的「项目工作根」旁边多了文件夹选择器，逐级浏览选目录；只读（不建、不删、不读文件内容），
+  选中只写回输入框，仍由原来的保存流程确认。
+- **被过滤的插件逐条说明原因**：以前是一句概括（假定所有被过滤的都是本插件自身），现在每行给出「名字 — 原因」，
+  原因以原因码返回、由面板按界面语言渲染；不认识的码原样显示。本插件自身的那条写明后果：
+  **挂进 worker 会让 worker 自己建单，形成递归**。
+
+### Fixed
+
+- **`link:` 安装时 worker 的插件与 MCP 全部挂不上**（`ERR_MODULE_NOT_FOUND`）：worker 以前按**自身文件位置**解析插件，
+  软链让它运行在仓库里，于是找不到 profile 的插件。现在改为从**所属 profile** 解析（先 `DSH_PROFILE_DIR`，
+  再按自身路径推断，最后扫描 `$DSH_HOME/profiles/*` 找安装本包的那个），组合文件（MCP 列表）同源读取，
+  并在日志里写明选了哪个 profile、为什么。
+- **会话不跟工单目录走**：目录迁移后仍复用旧 Session（cwd 是旧的）→ `working-directory does not exist`，
+  一条消息先失败一次、重试才成功。现在**按目录判定**：工单目录与已有 Session 的 cwd 不一致就新建 Session，
+  历史工单（迁移发生在旧版本）同样覆盖。
+- **托管旧目录被重复重建**：只为**当前**目录建目录/重建工作树；已不再使用的托管旧路径不再重建（空则清、有内容则记录遗留）。
+- **索引路径写法**：`project.path` 与 `skipped[].path` 改用配置写法（`<root>/<name>`），身份判定与去重仍按 realpath。
+
 ## 0.0.42 — 2026-11-30
 
 ### Fixed
