@@ -36,6 +36,7 @@ export interface Api {
   'GET executor/extras': { response: {
     servers: { name: string; transport: string; target: string; missing?: boolean }[]
     plugins: { name: string; version?: string; description?: string }[]
+    /** Installed plugins the settings do not offer, each with the code of its reason; a code this panel does not know reads as itself. */
     skipped: { name: string; reason: string }[]
     /** Mounts that failed in this process, oldest first, so the panel can say which name did not load and why. */
     failures: WorkerMountFailure[]

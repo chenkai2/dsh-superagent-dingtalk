@@ -6,6 +6,7 @@ import { LIMITS } from '../limits.ts'
 import { ApiError, usePoll, type BrowseView, type ProjectIndexView, type SettingsView, type SourceView, type StateView } from './api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, Modal, Pill } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
+import { hasWords } from './locales.ts'
 import { useAction, usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
@@ -278,7 +279,7 @@ export function ExecutionSettings() {
             <div>
               <PickList label={t('workerPlugins')} options={choices.plugins} value={value.workerPlugins}
                 empty={t('extrasPluginsNone')} onChange={next => edit({ workerPlugins: next })} />
-              {extras?.skipped?.length ? <p className="dt-picklist-note">{t('extrasSkipped', { count: extras.skipped.length })}</p> : null}
+              {extras?.skipped?.length ? <SkippedPlugins skipped={extras.skipped} /> : null}
             </div>
           </Field>
           <Field label={t('workerMcp')} hint={t('workerMcpHint')}>
@@ -298,6 +299,30 @@ export function ExecutionSettings() {
     </form>
     <ConfigHistory blocks={['executor', 'pause']} />
   </div>
+}
+
+/**
+ * The installed plugins the settings do not offer, each with its own reason. One sentence for all of them would state a
+ * reason that holds for some, so the reason travels with the name it belongs to; none of them is offered for selection.
+ */
+function SkippedPlugins({ skipped }: { skipped: readonly { name: string; reason: string }[] }) {
+  const { t } = usePanel()
+  return <div className="dt-picklist-note">
+    <span>{t('extrasSkipped', { count: skipped.length })}</span>
+    <ul className="dt-skipped-plugins">{skipped.map(item => <li key={item.name}>
+      <span className="dt-mono">{item.name}</span>
+      {' — '}{skipReason(t, item.reason)}
+    </li>)}</ul>
+  </div>
+}
+
+/**
+ * The words for one skip reason, or the code itself when this panel has none: a reason a newer host sends stays visible
+ * instead of the line turning up empty.
+ */
+function skipReason(t: T, code: string): string {
+  const key = `extrasSkip.${code}`
+  return hasWords(key) ? t(key) : code
 }
 
 /**
