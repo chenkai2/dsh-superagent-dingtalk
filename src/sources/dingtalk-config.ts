@@ -62,11 +62,13 @@ export const DingtalkConfigSchema = z.object({
 }).strict()
 export type DingtalkConfig = z.infer<typeof DingtalkConfigSchema>
 
-/** The Stream robot credentials, or `undefined` when either half is unset. */
-export const streamOf = (config: DingtalkConfig): { clientId: string; clientSecret: string; robotCode?: string } | undefined =>
+/** The Stream robot credentials and dispatch markers, or `undefined` when either credential half is unset. */
+export const streamOf = (config: DingtalkConfig): { clientId: string; clientSecret: string;
+  robotCode?: string; mentionNames: string[] } | undefined =>
   config.streamClientId && config.streamClientSecret
     ? { clientId: config.streamClientId, clientSecret: config.streamClientSecret,
-      ...config.streamRobotCode ? { robotCode: config.streamRobotCode } : {} }
+      ...config.streamRobotCode ? { robotCode: config.streamRobotCode } : {},
+      mentionNames: config.mentionNames.map(entry => entry.name) }
     : undefined
 
 /** The `dws` settings the readers, the poll loop and the channel share. */

@@ -6,7 +6,7 @@ import { readDwsPage } from './dingtalk-dws.ts'
 import { DingtalkStream } from './dingtalk-stream.ts'
 import { enrolGroup, enrolmentCommand, replyTo } from './dingtalk-enrol.ts'
 import { refreshGroupNames, rememberBot, rememberGroup } from './dingtalk-groups.ts'
-import { dingtalkTrigger, type DingtalkMessageInput } from './dingtalk-trigger.ts'
+import { addressedTo, dingtalkTrigger, type DingtalkMessageInput } from './dingtalk-trigger.ts'
 import { pause } from './poll.ts'
 
 /** How long a poll waits when a message arrived before its Source plugin was loaded. */
@@ -19,17 +19,6 @@ const HEALTH = 'dingtalk'
 const DWS = 'dingtalk-dws'
 /** The Stream long connection's own entry. */
 const STREAM = 'dingtalk-stream'
-
-/**
- * Whether `text` addresses one of the configured robot names. A history read has no structural mention field, so this is
- * the only addressing signal it has; the admission table still decides whether an unaddressed message may become work.
- * @param text The message body.
- * @param names The robot display names to look for.
- * @returns True when the text names one of them with an `@`.
- */
-export function addressedTo(text: string, names: readonly string[]): boolean {
-  return names.some(name => name.length > 0 && text.includes(`@${name}`))
-}
 
 /**
  * Whether a message read from history may become a request. A message a tool sent through the operator's account is the

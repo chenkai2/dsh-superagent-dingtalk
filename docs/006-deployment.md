@@ -170,7 +170,7 @@ The DingTalk Source is disabled in the bundle. Enable `dsh-superagent-dingtalk` 
 | `groups` | The conversations this Source listens to, by `openConversationId`. `@ only` receives the messages that address the robot; `All` also reads the rest, and the Policy admission table decides whether they become candidates |
 | `otherChats`, `directMessages` | Whether mentions elsewhere and direct messages are received |
 | `dwsEnabled`, `dwsCli` | Whether `dws` reads the groups as the operator, and the command or absolute path to run it |
-| `mentionNames` | The robot's display names in the group. A history read carries no structured mention, so `@name` in the text is the only addressing signal it has |
+| `mentionNames` | The dispatch names: the robot's display name in the group, or the operator's own name. **Both transports use this list**, so addressing one of these names dispatches work on either channel. A history read carries no structured mention, so `@name` in the text is its only addressing signal; Stream receives only whether the robot itself was addressed, and adds these names beside that answer |
 | `streamClientId`, `streamClientSecret` | The application robot that receives over Stream. The application needs the robot capability, Stream as its receiving mode, and a published version |
 | `streamRobotCode` | The robot that posts through the OpenAPI when no group robot covers a conversation; defaults to the AppKey |
 | `bots` | One custom group robot per conversation: its `access_token`, and the signing * when it requires one. It posts to its own conversation and receives nothing |
