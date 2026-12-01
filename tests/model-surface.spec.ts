@@ -41,7 +41,8 @@ interface Skill { name: string; description: string; content: string }
  */
 // The orchestrator's budget includes the `project` field the two accept paths now document; a field of the model-visible
 // schemas costs characters, and leaving it undescribed costs the project itself.
-const BUDGET: Record<Role, number> = { orchestrator: 60_600, worker: 40_500 }
+// The repository rule and the instructions for that authorized non-code work add text to both roles; the raise covers them.
+const BUDGET: Record<Role, number> = { orchestrator: 61_000, worker: 41_200 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'

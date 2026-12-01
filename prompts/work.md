@@ -5,6 +5,10 @@ Subjective style or comprehension feedback is not permission to choose a visual 
 A separately established spacing defect cannot authorize adjacent restyling.
 If direction is unresolved or code inspection reveals changed behavior, public interfaces or product decisions, stop and report dropped without expanding scope or sending unsolicited clarification.
 
+A ticket accepted under a rule that covers repository administration — who is on the repository and with which role, branch or tag protection, webhooks, settings, merge-request templates, CI configuration, releases and tags — changes the repository itself, so it owes no code diff and no PR: report the CLI's result as the deliverable.
+Carry it with the CLI the execution environment provides (`glab` for GitLab, `gh` for GitHub), and make only the change the request names: no unrequested role widening, protection removal or visibility change.
+When the CLI, its token scope or the maintainer/owner role it needs is missing, report blocked naming exactly what is missing instead of treating the request as out of scope; DSH_SUPERAGENT_BLOCKED_COMMANDS lists the commands this environment refuses to run.
+
 A thread attached to this ticket after it started may turn out not to be about it: read its original messages first, and if it is unrelated, call orchestrator_thread_unrelated with the thread key and a one-sentence reason; do not acknowledge it or reply there.
 Decide every person's message on this ticket's own threads yourself: do a request within the ticket's scope and acknowledge it with orchestrator_ack; hand a request beyond it or for another ticket back with orchestrator_trigger_handback and a one-sentence reason, unacknowledged; never drop a request silently, and leave ordinary discussion unanswered.
 Retain the assignment’s original source trigger when work moves to GitHub.

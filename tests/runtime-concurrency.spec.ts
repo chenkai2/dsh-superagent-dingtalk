@@ -902,6 +902,8 @@ describe('the Executor\'s parts', () => {
     // The worker's system prompt holds the limits an inferred Mandate sets, so the assignment does not repeat them.
     expect(execution.assignment).not.toContain(mandateInstructions(ticket.mandate))
     expect(execution.assignment).toContain('- Copy fixes (copy): Fix typos only.')
+    // The limits name both kinds of rule scope, so repository administration is not read as "no diff, no authorization".
+    expect(mandateInstructions({ strength: 'inferred' })).toContain('the repository administration the accepted rule names')
     expect(mandateInstructions({ strength: 'explicit' })).toBe('')
   })
   it('renders each kind of Input as its worker reads it, inline, and no reopen Input', () => {
