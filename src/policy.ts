@@ -62,7 +62,11 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
     rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}),
     ...(assessment.project ? { project: assessment.project } : {}) }
 }
-const DEFAULT_RULES = [
+/**
+ * The built-in rules a new Policy starts with. A saved rule set keeps its own rules through an upgrade, so the rules here
+ * are also what the panel offers to add to a set that predates one of them.
+ */
+export const DEFAULT_RULES: readonly Rule[] = [
   { id: 'copy', name: 'Copy fixes', enabled: true, instruction: 'Explicit requests to correct a typo, wording, punctuation or existing translation. Preserve product promises and business meaning.' },
   { id: 'visual', name: 'Visual fixes', enabled: true, instruction: 'Explicit implementation requests for local spacing, alignment, overflow or styling, with a specified target or an objectively established existing standard/correct state to restore. Locating an element or calling it inconsistent, unattractive or hard to understand does not establish a target. Do not invent visual style, information hierarchy, rendering or interaction decisions. No redesign, new interaction or behavior. A known spacing defect does not authorize adjacent undefined restyling; assess only a clearly separable authorized scope. If direction or scope is unsettled, observe only: no acknowledgement, worker or unsolicited question.' },
   { id: 'repository', name: 'Repository management', enabled: true, instruction: 'Explicit requests to manage a repository itself rather than change its code: who is on it and with which permission role, branch and tag protection, webhooks, repository settings, merge-request templates, CI configuration, releases and tags. '
@@ -83,7 +87,9 @@ export const AdmissionTableSchema = z.record(z.string(), AdmissionRowSchema)
 export const SourcePolicySchema = z.object({ allowed: z.array(AllowedSchema).default([]), admission: AdmissionTableSchema.default({}) }).catchall(z.unknown())
 export type SourcePolicy = z.infer<typeof SourcePolicySchema>
 export const PolicyConfigSchema = z.object({
-  rules: z.array(RuleSchema).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length, 'Duplicate rule IDs').default(DEFAULT_RULES),
+  rules: z.array(RuleSchema).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length, 'Duplicate rule IDs')
+    // A parsed Policy owns its rules, so editing one never reaches the shared defaults.
+    .default(() => DEFAULT_RULES.map(rule => ({ ...rule }))),
   sources: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), SourcePolicySchema).default({}),
 }).strict()
 export const EvalConfigSchema = z.object({
@@ -122,6 +128,15 @@ export const SettingsSchema = z.object({
   executor: ExecutorConfigSchema.default(() => ExecutorConfigSchema.parse({})),
 }).strict()
 export type Settings = z.infer<typeof SettingsSchema>
+/**
+ * The built-in rules the saved rule set does not have yet, by id, in their default order.
+ * An upgrade never rewrites a saved Policy, so the panel offers these instead of adding them silently.
+ * @param settings The settings whose Policy rules are already saved.
+ * @returns Copies, so adding one to a draft never changes the shared defaults.
+ */
+export function unaddedDefaultRules(settings: Pick<Settings, 'policy'>): Rule[] {
+  return DEFAULT_RULES.filter(rule => !settings.policy.rules.some(saved => saved.id === rule.id)).map(rule => ({ ...rule }))
+}
 export type SettingsBlock = 'policy' | 'eval' | 'executor' | `source:${string}`
 export type SettingsSave = SettingsBlock | 'pause'
 export type SettingsOrigin = 'panel' | 'tool' | 'sync'
