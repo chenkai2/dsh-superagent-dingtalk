@@ -135,7 +135,7 @@ function AdmissionTable({ rows, labels, table, explicit, onChange }: {
 
 function PolicyBlock() {
   const { t } = usePanel()
-  const { settings: { blocks, sources, policyVersion }, reload } = useSettings()
+  const { settings: { blocks, sources, policyVersion, policyDefaults }, reload } = useSettings()
   const draft = useBlockDraft('policy', blocks.policy.value, blocks.policy.revision)
   const policy = draft.value
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -153,6 +153,8 @@ function PolicyBlock() {
     && target.closest('.dt-rules')) setExpanded(new Set(policy.rules.map(rule => rule.id))) }
   const part = (id: string) => (policy.sources[id] ?? { allowed: [] }) as Part
   const add = () => insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
+  // A built-in rule the saved Policy lacks is offered until the draft holds it, so enabling one moves it into the list.
+  const offered = policyDefaults.filter(rule => !policy.rules.some(saved => saved.id === rule.id))
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}
     onInvalidCapture={event => reveal(event.target)}>
     <Fields disabled={draft.busy}>
@@ -171,6 +173,18 @@ function PolicyBlock() {
             index + 1)}
           onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
             : <Hint>{t('rulesEmpty')}</Hint>}
+        {offered.length > 0 && <div className="dt-section dt-default-rules">
+          <div className="dt-subhead"><h3 className="dt-section-title">{t('defaultRules')}</h3></div>
+          <Hint>{t('defaultRulesHint')}</Hint>
+          <ul className="dt-offered-rules">{offered.map(rule => <li className="dt-offered-rule" key={rule.id}>
+            <span className="dt-default-rule">
+              <span className="dt-default-rule-name">{rule.name}</span>
+              <span className="dt-rule-preview">{rule.instruction}</span>
+            </span>
+            <Button variant="ghost" size="sm" icon={<Icon name="plus" />} aria-label={t('ruleEnable', { name: rule.name })}
+              onClick={() => insert({ ...rule }, policy.rules.length)}>{t('enableDefaultRule')}</Button>
+          </li>)}</ul>
+        </div>}
       </Section>
       {current && <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
         {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
