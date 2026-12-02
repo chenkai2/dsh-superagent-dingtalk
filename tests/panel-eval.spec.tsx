@@ -2,6 +2,7 @@
 // The Eval status and settings.
 import { act } from 'react'
 import { expect, it } from 'vitest'
+import { DEFAULT_RULES } from '../src/policy.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
@@ -211,4 +212,27 @@ it('shows the GitHub Source\'s switches for what it receives across the reposito
   // CI has no sender: its one cell is that of a message off the list that does not mention the agent.
   expect(field('Default branch CI · Not on the list · no mention')).toBeTruthy()
   expect(all('.dt-admission thead th').map(cell => cell.textContent)).toContain(en.admissionAddressed)
+})
+
+it('offers a built-in rule this saved Policy lacks, adds it to the draft unchanged, and offers it again once it is removed',
+  async () => {
+  await mount()
+  await click(tab(zh['tab.settings']))
+  await click(find(zh['term.eval'], '.dt-settings-link'))
+  const offered = () => all('.dt-offered-rule').map(row => row.querySelector('.dt-default-rule-name')?.textContent)
+  // The saved Policy stores a rule of its own and the copy rule; the built-in rules it lacks are offered, never repeated.
+  expect(text()).toContain(zh.defaultRules)
+  expect(offered()).toEqual(['Visual fixes', 'Repository management'])
+  await click(find(zh.ruleEnable.replace('{name}', 'Repository management')))
+  // Enabling moves it from the offered rules into the draft unchanged, still waiting for a save.
+  expect(offered()).toEqual(['Visual fixes'])
+  const row = all('.dt-rule').find(item => item.textContent?.includes('Repository management'))!
+  expect(row.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(DEFAULT_RULES.find(rule => rule.id === 'repository')!.instruction)
+  await click(zh.save)
+  expect(server.settings.policy.rules.find(rule => rule.id === 'repository')).toEqual(DEFAULT_RULES.find(rule => rule.id === 'repository'))
+  // Removing it from the saved Policy offers it again, because the upgrade never puts a built-in rule back on its own.
+  await click([...row.querySelectorAll<HTMLElement>('.dt-actions button')].at(-1)!)
+  await click(zh.save)
+  expect(server.settings.policy.rules.map(rule => rule.id)).toEqual(['copy'])
+  expect(offered()).toEqual(['Visual fixes', 'Repository management'])
 })

@@ -106,7 +106,7 @@ Each rule describes a kind of proactive work. The Ticket's Mandate records the m
 
 The built-in rules cover copy fixes, visual fixes and repository management. Repository management covers actions on a repository itself: members and their permission roles, branch and tag protection, webhooks, repository settings, merge-request templates, CI configuration, releases and tags. Its rule matches an explicit request for such an action even when it produces no code diff, so a request to add a member is assessed as work instead of being turned away as “not a code change”. A read-only question about a repository is not a request, and an action the agent cannot complete still matches: the Executor attempts it and names the missing tool, token or role in its report.
 
-A saved rule set belongs to its operator: an upgrade keeps the rules it stores, so a new built-in rule reaches a new Policy or one where the operator adds it, not an installation whose rules were saved before it existed. Enable it once in the panel.
+A saved rule set belongs to its operator: an upgrade keeps the rules it stores, so a new built-in rule reaches a new Policy or one where the operator adds it, not an installation whose rules were saved before it existed. The rule block lists each built-in rule the saved set lacks, with **Enable** to append it to the draft unchanged and save it; a rule the operator removes is offered there again.
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 

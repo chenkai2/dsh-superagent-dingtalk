@@ -1,6 +1,7 @@
 /** Concurrency, retry, and validation tests for settings saves, pause toggling, and policy synchronization. */
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
+import { DEFAULT_RULES } from '../src/policy.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { Setup } from '../src/app/setup.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
@@ -98,4 +99,28 @@ it('records nothing for a pause that changes nothing, refuses a sync while setup
   await expect(settings.sync('feishu')).rejects.toThrow(new UserError('nothingToSync', { source: 'feishu' }))
   vi.mocked(Setup.prototype.configured).mockRestore()
   expect(() => settings.block('source:x')).toThrow(new UserError('unknownBlock', { block: 'source:x' }))
+})
+
+
+it('offers the built-in rules a saved Policy lacks, unchanged and in their default order, and none once all of them are saved', async () => {
+  h = await startRuntime()
+  const { store } = h.runtime
+  const defaults = async () => ((await h!.api('GET', 'settings')).body as { policyDefaults: { id: string; name: string;
+    enabled: boolean; instruction: string }[] }).policyDefaults
+  const save = async (ids: string[]) => {
+    const policy = store.settings().policy
+    // A rule set saved before a built-in rule existed stores only the rules it was saved with.
+    const rules = ids.map(id => DEFAULT_RULES.find(rule => rule.id === id)!)
+    const saved = await h!.api('PUT', 'settings/policy', { value: { ...policy, rules }, revision: store.blockRevision('policy') })
+    expect(saved).toMatchObject({ status: 200 })
+  }
+  await save(['copy'])
+  const offered = await defaults()
+  expect(offered.map(rule => rule.id)).toEqual(['visual', 'repository'])
+  expect(offered.every(rule => rule.enabled && rule.name.trim() && rule.instruction.trim())).toBe(true)
+  // The panel adds one to its draft, so an answer it edits must not reach the defaults or the next answer.
+  offered[0]!.name = 'Renamed by a draft'
+  expect((await defaults())[0]!.name).toBe('Visual fixes')
+  await save(['copy', 'visual', 'repository'])
+  expect(await defaults()).toEqual([])
 })
