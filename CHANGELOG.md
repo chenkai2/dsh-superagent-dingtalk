@@ -3,6 +3,22 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.44 — 2026-12-02
+
+### Added
+
+- **仓库管理类请求可以接单**：新增内置规则 `Repository management`（默认启用）——加成员、改权限角色、分支/标签保护、
+  webhook、仓库设置、MR 模板、CI 配置、发布与标签，即使不产生代码 diff 也算任务。**只读询问**（如「这个仓库多少 star」）
+  不算请求，不会建单。需要 maintainer/owner 角色或 token 时仍然接单，由 worker 尝试并点名缺什么。
+- **面板能发现内置规则**：已保存的策略只含你改过的那几条，升级不会追加默认规则；现在接单规则区块下方会列出
+  「可添加的默认规则」（名称 + 说明 + 启用），点一下加入草稿，保存即生效。
+
+### Fixed
+
+- **`@ 名字` 不算派活**：Stream 通道以前只认平台给的「机器人有没有被 @」，完全忽略设置里的「派活标记」名单，
+  于是 `@陈凯 加下权限` 被当成“没找机器人”。现在两条通道都用同一份名单，`@ 名字` 与 `@ 机器人` 等价；
+  名单为空时行为不变，私聊仍只按私聊判定。
+
 ## 0.0.43 — 2026-12-01
 
 ### Added
