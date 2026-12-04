@@ -7,6 +7,18 @@ import type { Commands } from '../infra/commands.ts'
 import type { SourceContext, SourceHost } from './host.ts'
 
 export interface Localized { zh: string; en: string }
+/**
+ * One ID a Policy list can offer instead of asking a person to type it: `id` matches the Source's Policy entries,
+ * `name` is what the operator reads it by, and `source` is the kind the ID is only meaningful within.
+ */
+export interface PersonCandidate { id: string; name: string; source: string }
+/**
+ * A rows column of Source IDs that the Source can offer by name: `source` names the kind the candidates come from,
+ * `label` is the prompt of the candidate list, and `only` keeps the list to the people or the bots a Policy treats
+ * differently. The value stays free text, because a person may still know an ID the platform's directory does not
+ * answer.
+ */
+export interface PeoplePick { source: string; label: Localized; only?: 'person' | 'bot' }
 /** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
 interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
 /**
@@ -19,7 +31,7 @@ export type FieldSpec =
   | FieldBase & { type: 'number'; min: number; max: number }
   | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized }
   | FieldBase & { type: 'fact'; settings?: 'deployment' }
-  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized; empty?: Localized } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
+  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized; empty?: Localized; people?: PeoplePick } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
 
 export interface VariableSpec { key: string; description: Localized }
 export interface EnvironmentInput<C> { deployment: Deployment; config: C; trigger?: Trigger }
@@ -122,6 +134,27 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
   policy?: SourcePolicyPart<Record<string, unknown> & { allowed: { id: string; name?: string }[] }>
   /** Probes the tooling this kind needs (a CLI, credentials) so the settings page can report it on demand. */
   check?(host: Pick<SourceContext, 'commands' | 'config'>): Promise<SourceCheck>
+  /**
+   * Candidates for this kind's Policy list IDs that only the platform can name: `search` looks a person or bot up by
+   * name, which the panel adds to the IDs the recent Triggers already carry. A kind without it offers those alone.
+   */
+  people?: {
+    /**
+     * The IDs this Source recorded before any of their messages became a Trigger, such as a bot seen posting in a group
+     * the read starts at its newest message.
+     * @param host The Source host, whose `context` gives this kind's stored state.
+     * @returns The candidates already known, each naming this kind.
+     */
+    known?(host: SourceHost): PersonCandidate[]
+    /**
+     * Searches the platform's directory.
+     * @param host The Source host, whose `context` gives this kind's commands and configuration.
+     * @param query What the operator typed.
+     * @param signal Stops the search, which the panel bounds to a few seconds.
+     * @returns The candidates the directory names, `source` being this kind's ID.
+     */
+    search(host: SourceHost, query: string, signal: AbortSignal): Promise<PersonCandidate[]>
+  }
   /** Rereads display names for row keys (such as chat names), stores the resolved names in `KV.sources.labels(kind)`, and returns them. */
   refreshLabels?(host: SourceHost, signal?: AbortSignal): Promise<Record<string, string>>
   /** Variables the kind registers with the execution environment and how their values are computed. */

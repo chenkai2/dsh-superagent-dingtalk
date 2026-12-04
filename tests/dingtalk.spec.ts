@@ -7,6 +7,7 @@ import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
 import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
+import { knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
 import { streamInput } from '../src/sources/dingtalk-stream.ts'
 import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
   from '../src/sources/dingtalk-trigger.ts'
@@ -277,4 +278,37 @@ it('parses the group list a dws read prints, and keeps the stored names when the
   await expect(refreshGroupNames(listing(page))).resolves.toMatchObject({ 'cid/A': '电商 告警通知群', 'cid/old': '老群' })
   // A failed read is not a reason to lose the names the picker already shows.
   await expect(refreshGroupNames(listing('not json'))).resolves.toBe(stored)
+})
+
+it('searches the operator\'s directory with dws, preferring a staff ID and keeping the name the list shows', async () => {
+  const calls: string[][] = []
+  const search = (output: string) => {
+    // The signal a caller bounds the search with comes back as the same runner, so the recorded call is the real one.
+    const commands: { run: (program: string, args: string[]) => Promise<string>; withSignal?: () => unknown } = {
+      run: async (_program: string, args: string[]) => { calls.push(args); return output } }
+    commands.withSignal = () => commands
+    return { commands: commands as never, config: <C,>() => DingtalkConfigSchema.parse({}) as C }
+  }
+  const page = JSON.stringify({ result: [
+    { userId: '11561', openDingTalkId: 'DXiP1', name: '陈凯', nick: '陈凯' },
+    // The directory reports someone by nickname alone; the open ID still names them.
+    { userId: null, openDingTalkId: 'DXiP2', name: null, nick: '小李' },
+    // Someone neither ID names cannot be put on a list.
+    { userId: null, openDingTalkId: null, name: '无号' },
+  ], success: true })
+  await expect(searchContacts(search(page), '陈')).resolves.toEqual([
+    { id: '11561', name: '陈凯', source: 'dingtalk' }, { id: 'DXiP2', name: '小李', source: 'dingtalk' }])
+  expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json']])
+  // A source that does not read through dws has no directory to ask, and says so rather than waiting on a command.
+  const off = { commands: { run: async () => { throw new Error('must not run') } } as never,
+    config: <C,>() => DingtalkConfigSchema.parse({ dwsEnabled: false }) as C }
+  await expect(searchContacts(off, '陈')).rejects.toThrow('does not read through dws')
+  await expect(searchContacts(search('not json'), '陈')).rejects.toThrow()
+})
+
+it('names the robots its own reads recorded, so a bot is listable before any of its messages becomes a Trigger', () => {
+  const ctx = { state: { get: () => ({ 'bot-1': '发布机器人', 'bot-2': '' }) } }
+  expect(knownBots(ctx as never)).toEqual([{ id: 'bot-1', name: '发布机器人', source: 'dingtalk' }, { id: 'bot-2', name: '',
+    source: 'dingtalk' }])
+  expect(knownBots({ state: { get: () => undefined } } as never)).toEqual([])
 })

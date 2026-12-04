@@ -1,6 +1,7 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { BrowseView } from './browse.ts'
+import type { PeopleView } from './people.ts'
 import type { PromptConfig, Prompts } from './prompts.ts'
 import type { PromptsView, StateView, TicketPageView } from './http.ts'
 import type { WorkerMountFailure } from './mcp-servers.ts'
@@ -43,6 +44,12 @@ export interface Api {
     problem?: string } }
   'POST sources/:id/labels': { response: { added: string[] } }
   'GET sources/:id/check': { response: SourceCheck }
+  /**
+   * The candidate IDs a Policy list offers: the senders the recent Triggers name, and, when `q` is given, what the
+   * Sources' directories answer for that name. `source` narrows both to one Source kind, and `kind` keeps a bots list
+   * to bots, which a directory never names.
+   */
+  'GET people': { query?: { q?: string; source?: string; kind?: 'person' | 'bot' }; response: PeopleView }
   /** The subdirectories of one directory, so a person chooses the execution root instead of typing it. */
   'GET browse': { query?: { path?: string }; response: BrowseView }
   'GET threads': { query?: Paged & { filter?: ThreadFilter }; response: ThreadListView }

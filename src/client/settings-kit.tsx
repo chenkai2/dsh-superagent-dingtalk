@@ -6,6 +6,7 @@ import type { FieldSpec, Localized } from '../sources/kind.ts'
 import { usePoll, type HistoryView, type Settings, type SettingsView, type SourceView } from './api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, SegmentedControl, Switch } from './controls.tsx'
 import { useDraft } from './draft.tsx'
+import { PeopleCell } from './people.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { errorText, localized, valueLabel, when, type T } from './text.ts'
@@ -201,6 +202,11 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   const rowName = (row: Row) => (named && row[named.key]) || labels[row[key.key] ?? ''] || row[key.key] || ''
   const cell = (row: Row, index: number, column: Column) => {
     const id = row[key.key] ?? '', change = (next: string) => set(index, { ...row, [column.key]: next })
+    // An ID a Source can name is offered, and stays editable: a saved row is one a person may still correct.
+    if (column.type === 'text' && column.people) {
+      return <PeopleCell key={column.key} label={localized(t, column.label)} source={column.people.source}
+        only={column.people.only} prompt={localized(t, column.people.label)} value={row[column.key] ?? ''} onChange={change} />
+    }
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
       return <span key={column.key} className={labels[id] ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{labels[id] ?? id}</span>
     }

@@ -131,3 +131,20 @@ it('reports on the Execution settings the mounts that failed, so a person sees t
   expect(status).toBe(200)
   expect(body.failures).toMatchObject([{ kind: 'mcp', name: 'dbx', code: 'not-configured', attempts: 1 }])
 })
+
+it('offers the IDs a Policy list can name, and says when a Source could not search its directory', async () => {
+  const call = serve({
+    store: { read: { recentSenders: (limit: number, source?: string) => [{ id: 'u1', name: '陈凯', source: source ?? 'any' }] } },
+    sources: { instances: () => [{ id: 'dingtalk', kind: 'dingtalk', installed: true, enabled: true }],
+      kind: () => ({ people: { search: async () => { throw new Error('dws exited with code 1') } } }) },
+    sourceHost: {},
+  })
+  // The Source narrows both what arrived and what a directory may answer to one kind.
+  expect(await call('GET', 'people?source=dingtalk&q=%E9%99%88')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯',
+    source: 'dingtalk' }], contactSearch: 'unavailable' } })
+  // Without a typed name nothing waited on a directory, so the answer reports none.
+  expect(await call('GET', 'people')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯', source: 'any' }] } })
+  // A bots list is answered without asking a directory at all, so it claims nothing about one either.
+  expect(await call('GET', 'people?kind=bot&q=%E9%99%88')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯',
+    source: 'any' }] } })
+})

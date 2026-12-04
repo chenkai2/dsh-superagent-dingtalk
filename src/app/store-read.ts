@@ -16,6 +16,23 @@ export function storeReads(db: DatabaseSync) {
     return result
   },
   /**
+   * Distinct senders of the newest Triggers, the one heard from most recently first, for a Policy list that offers names
+   * instead of asking for an ID: `id` is the Trigger's actor id, `name` the display name its Source recorded (an earlier
+   * name of the same sender when the newest message carries none), and `source` the kind the id is meaningful within.
+   * A sender appears once however many messages they sent. `source` and `kind` narrow the list to one Source and to the
+   * people or the bots it names, so a bots list can never be handed a person.
+   */
+  recentSenders: (limit = 20, source?: string, kind?: 'person' | 'bot'): { id: string; name: string; source: string }[] =>
+    db.prepare(`SELECT json_extract(value, '$.actor.source') AS source, json_extract(value, '$.actor.id') AS id,
+      MAX(CASE WHEN json_extract(value, '$.meta.senderName') <> '' THEN json_extract(value, '$.meta.senderName') END) AS name,
+      MAX(at) AS latest FROM trigger
+      WHERE json_extract(value, '$.actor.id') IS NOT NULL AND json_extract(value, '$.actor.id') <> ''
+        ${source ? "AND json_extract(value, '$.actor.source') = ?" : ''}
+        ${kind ? "AND json_extract(value, '$.human') = ?" : ''}
+      GROUP BY 1, 2 ORDER BY latest DESC LIMIT ?`)
+      .all(...source ? [source] : [], ...kind ? [kind === 'person' ? 1 : 0] : [], limit)
+      .map(row => ({ id: String(row.id), name: typeof row.name === 'string' ? row.name : '', source: String(row.source) })),
+  /**
    * Counts triggers arriving at or after `since` that passed source filtering and reached a decision,
    * and how many accept/reopen decisions those same arrivals produced.
    */
