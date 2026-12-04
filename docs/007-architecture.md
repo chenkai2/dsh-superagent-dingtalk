@@ -354,6 +354,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
+| `src/app/people.ts` | `peopleView`: the IDs a Policy list offers rather than asking a person to copy one, which are the senders the recent Triggers name (`recentSenders`, newest first and one per sender), the robots a Source recorded before their messages became Triggers, and what the Sources' directories answer for a typed name; one failed search leaves the rest in the answer and reports `contactSearch: 'unavailable'`, under one `PEOPLE_SEARCH_MS` deadline |
+| `src/client/people.tsx` | `PeopleCell`: the ID cell of a Policy list, which lists the candidates when focused, asks the Source's directory when typing pauses, fills the ID a candidate is clicked for, and keeps whatever is typed |
 | `src/app/browse.ts` | The folder picker's listing: one directory's subdirectories by name, its parent, and the reason a directory cannot be read, since a picker that only failed would leave a person stuck in it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links, and `ownersOf`, the owners of follow-ups as one request reads them |
@@ -393,6 +395,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/dingtalk-channel.ts` | The DingTalk Channel: bot-signed Markdown, `sent` or `gone` |
 | `src/sources/dingtalk-check.ts` | The DingTalk probe the settings page runs: `dws`, Stream credentials, group bots, listened groups |
 | `src/sources/dingtalk-groups.ts` | Resolves the operator's groups to names, so a conversation ID is picked rather than typed |
+| `src/sources/dingtalk-people.ts` | The people a DingTalk Policy list can name without a typed ID: `searchContacts` looks a name up in the directory through the operator's `dws`, preferring the staff ID, and `knownBots` returns the robots a read recorded before their messages became Triggers |
 | `src/app/mcp-servers.ts` | Reads the MCP servers this profile composes, so the Execution settings can name them without copying their transport |
 | `src/executor/worker-mcp.ts` | Mounts the MCP servers the Execution settings name into each Executor Session, keeping their addresses in the profile |
 | `src/sources/dingtalk-enrol.ts` | Group enrolment: a person addresses the app robot with a command, and the group it came from is recorded |
@@ -437,6 +440,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/dingtalk.spec.ts` | The DingTalk Source: message normalization, mention detection, and bot-signed Markdown |
+| `tests/people.spec.ts` | The candidates a Policy list offers: one entry per sender with the newest message's order, the name a later message does not repeat, the limit, the robots a Source recorded, the directory's answers after them, and the Sources asked |
+| `tests/people-picker.spec.tsx` | The ID cell of a Policy list: the candidates a focus lists, the directory a typed name asks, the ID a candidate click fills, and the typed ID that stays the route for anyone neither offers |
 | `tests/mcp-servers.spec.ts` | Reading the MCP servers a profile composes, and what the settings report when it cannot |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
