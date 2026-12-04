@@ -30,7 +30,7 @@ const PersonSchema = z.looseObject({
 export async function searchContacts(ctx: Pick<SourceContext, 'commands' | 'config'>, query: string,
   signal?: AbortSignal): Promise<PersonCandidate[]> {
   const config = ctx.config<DingtalkConfig>(SOURCE)
-  if (!config || !config.dwsEnabled) throw new Error('This Source does not read through dws')
+  if (!config || config.dwsEnabled === false) throw new Error('This Source does not read through dws')
   const output = await ctx.commands.withSignal(signal).run(dwsOf(config).cli,
     ['contact', 'search', '--query', query, '-f', 'json'])
   const found = validItems(PersonSchema, ContactsSchema.parse(JSON.parse(output)).result)
