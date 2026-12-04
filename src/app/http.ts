@@ -177,7 +177,8 @@ const PromptsQuery = z.object({ revision: count.optional(), offset: count.defaul
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
-const PeopleQuery = z.object({ q: z.string().catch(''), source: z.string().catch('') })
+const PeopleQuery = z.object({ q: z.string().catch(''), source: z.string().catch(''),
+  kind: z.enum(['person', 'bot']).optional().catch(undefined) })
 
 function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
   const { store } = runtime
@@ -207,9 +208,9 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
     'GET sources/:id/check': async ({ params }) => runtime.settings.check(params.id),
     // What a Policy list can offer instead of a typed ID: the recent senders, and a Source's directory by name.
     'GET people': async ({ query }) => {
-      const { q, source } = PeopleQuery.parse(query)
+      const { q, source, kind } = PeopleQuery.parse(query)
       return peopleView({ store: runtime.store, sources: runtime.sources, host: runtime.sourceHost, query: q,
-        ...source ? { source } : {} })
+        ...source ? { source } : {}, ...kind ? { kind } : {} })
     },
     // The folder picker's listing: subdirectories only, and a directory it cannot read answers its reason instead of a
     // failure, so the picker shows why and still steps up out of it.

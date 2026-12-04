@@ -16,7 +16,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 /** The two policy lists the DingTalk Source offers, as the kind declares them. */
 const FIELD: FieldSpec = { key: 'allowed', type: 'rows', label: { zh: '能发起工作的钉钉用户', en: 'DingTalk users' }, columns: [
   { key: 'id', type: 'text', label: { zh: 'staffId / openDingTalkId', en: 'staffId / openDingTalkId' }, pattern: '[^\\s]+',
-    people: { source: 'dingtalk', label: { zh: '选择候选，或直接填 id', en: 'Pick a candidate, or type an id' } } },
+    people: { source: 'dingtalk', only: 'person', label: { zh: '选择候选，或直接填 id', en: 'Pick a candidate, or type an id' } } },
   { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] }
 type Row = Record<string, string>
 
@@ -62,7 +62,7 @@ it('lists the candidates a Source already knows when the ID field is focused, an
   expect(candidates()).toEqual([])
   await act(async () => { idField().focus() })
   await flush()
-  expect(asked).toEqual(['?source=dingtalk'])
+  expect(asked).toEqual(['?source=dingtalk&kind=person'])
   expect(candidates()).toEqual(['陈凯 — 11561', '小李 — DXiP2'])
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
   await flush()
@@ -83,7 +83,7 @@ it('searches the directory for a typed name and still accepts an ID neither rout
   })
   // Typing pauses before the directory is asked, so a name costs one search rather than one per letter.
   await flush(400)
-  expect(asked).toEqual(['?source=dingtalk', '?source=dingtalk&q=%E9%99%88%E5%87%AF'])
+  expect(asked).toEqual(['?source=dingtalk&kind=person', '?source=dingtalk&kind=person&q=%E9%99%88%E5%87%AF'])
   expect(candidates()).toEqual(['陈凯 — 11561'])
   // The field is not a select: a person nobody has seen and no directory names is still reachable by ID.
   await act(async () => {

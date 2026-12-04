@@ -13,11 +13,12 @@ export interface Localized { zh: string; en: string }
  */
 export interface PersonCandidate { id: string; name: string; source: string }
 /**
- * A rows column of Source IDs that the Source can offer by name: `source` names the kind the candidates come from and
- * `label` is the prompt of the candidate list. The value stays free text, because a person may still know an ID the
- * platform's directory does not answer.
+ * A rows column of Source IDs that the Source can offer by name: `source` names the kind the candidates come from,
+ * `label` is the prompt of the candidate list, and `only` keeps the list to the people or the bots a Policy treats
+ * differently. The value stays free text, because a person may still know an ID the platform's directory does not
+ * answer.
  */
-export interface PeoplePick { source: string; label: Localized }
+export interface PeoplePick { source: string; label: Localized; only?: 'person' | 'bot' }
 /** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
 interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
 /**

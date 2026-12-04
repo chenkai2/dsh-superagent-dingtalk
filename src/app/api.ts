@@ -46,9 +46,10 @@ export interface Api {
   'GET sources/:id/check': { response: SourceCheck }
   /**
    * The candidate IDs a Policy list offers: the senders the recent Triggers name, and, when `q` is given, what the
-   * Sources' directories answer for that name. `source` narrows both to one Source kind.
+   * Sources' directories answer for that name. `source` narrows both to one Source kind, and `kind` keeps a bots list
+   * to bots, which a directory never names.
    */
-  'GET people': { query?: { q?: string; source?: string }; response: PeopleView }
+  'GET people': { query?: { q?: string; source?: string; kind?: 'person' | 'bot' }; response: PeopleView }
   /** The subdirectories of one directory, so a person chooses the execution root instead of typing it. */
   'GET browse': { query?: { path?: string }; response: BrowseView }
   'GET threads': { query?: Paged & { filter?: ThreadFilter }; response: ThreadListView }

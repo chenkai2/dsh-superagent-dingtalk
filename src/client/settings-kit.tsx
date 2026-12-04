@@ -205,7 +205,7 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     // An ID a Source can name is offered, and stays editable: a saved row is one a person may still correct.
     if (column.type === 'text' && column.people) {
       return <PeopleCell key={column.key} label={localized(t, column.label)} source={column.people.source}
-        prompt={localized(t, column.people.label)} value={row[column.key] ?? ''} onChange={change} />
+        only={column.people.only} prompt={localized(t, column.people.label)} value={row[column.key] ?? ''} onChange={change} />
     }
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
       return <span key={column.key} className={labels[id] ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{labels[id] ?? id}</span>

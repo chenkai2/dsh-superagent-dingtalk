@@ -144,4 +144,7 @@ it('offers the IDs a Policy list can name, and says when a Source could not sear
     source: 'dingtalk' }], contactSearch: 'unavailable' } })
   // Without a typed name nothing waited on a directory, so the answer reports none.
   expect(await call('GET', 'people')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯', source: 'any' }] } })
+  // A bots list is answered without asking a directory at all, so it claims nothing about one either.
+  expect(await call('GET', 'people?kind=bot&q=%E9%99%88')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯',
+    source: 'any' }] } })
 })

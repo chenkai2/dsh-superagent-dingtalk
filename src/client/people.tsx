@@ -13,12 +13,14 @@ const SEARCH_DEBOUNCE_MS = 300
  * spoken there and is not in the directory is still named by an ID.
  * @param props.label The column's own label, which names the field for a screen reader.
  * @param props.source The Source kind whose candidates these are.
+ * @param props.only Whether the list names people or bots, which the host keeps apart.
  * @param props.prompt What the candidate list offers, as the Source kind words it.
  * @param props.value The ID currently on the row.
  * @param props.onChange Receives the ID typed or chosen.
  */
-export function PeopleCell({ label, source, prompt, value, onChange }: {
-  label: string; source: string; prompt: string; value: string; onChange: (next: string) => void
+export function PeopleCell({ label, source, only, prompt, value, onChange }: {
+  label: string; source: string; only?: 'person' | 'bot' | undefined; prompt: string; value: string;
+  onChange: (next: string) => void
 }) {
   const { t, call } = usePanel()
   const [open, setOpen] = useState(false)
@@ -36,7 +38,7 @@ export function PeopleCell({ label, source, prompt, value, onChange }: {
     // A name waits for typing to pause; an empty field has nothing to type, so it lists what is known at once.
     const timer = setTimeout(() => { void (async () => {
       try {
-        const answer = await call('GET people', { query: { source, ...query ? { q: query } : {} } })
+        const answer = await call('GET people', { query: { source, ...only ? { kind: only } : {}, ...query ? { q: query } : {} } })
         if (!active || attempt !== latest.current) return
         setItems(answer.items)
         setSearch(answer.contactSearch === 'unavailable' ? 'unavailable' : 'ready')
@@ -47,7 +49,7 @@ export function PeopleCell({ label, source, prompt, value, onChange }: {
       }
     })() }, query ? SEARCH_DEBOUNCE_MS : 0)
     return () => { active = false; clearTimeout(timer) }
-  }, [open, query, source, call])
+  }, [open, query, source, only, call])
   const choose = (id: string) => { onChange(id); setOpen(false) }
   return <div className="dt-people">
     <Input className="dt-people-input dt-mono" aria-label={label} placeholder={prompt} value={value} spellCheck={false}

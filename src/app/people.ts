@@ -21,28 +21,30 @@ export interface PeopleView {
  * recorded before any of their messages became a Trigger, then what the Sources' directories answer for `query`. A
  * failed search leaves everything already known in the answer, so the list stays usable without the platform.
  * @param input The store and registry to read from, the Source host whose `context` gives each kind its commands, the
- * name the operator typed, and the one Source whose candidates belong on the list.
+ * name the operator typed, the one Source whose candidates belong on the list, and whether it lists people or bots.
  * @returns The candidates, and whether every search the query asked for answered.
  */
 export async function peopleView(input: { store: Pick<Store, 'read'>; sources: SourceRegistry; host: SourceHost;
-  query: string; source?: string }): Promise<PeopleView> {
+  query: string; source?: string; kind?: 'person' | 'bot' }): Promise<PeopleView> {
   const running = input.sources.instances().filter(instance => instance.installed && instance.enabled
     && (!input.source || instance.id === input.source))
   const kindOf = (id: string) => input.sources.kind(id)?.people
-  const recorded = running.flatMap(instance => kindOf(instance.kind)?.known?.(input.host) ?? [])
-  const recent = input.store.read.recentSenders(RECENT_PEOPLE, input.source)
+  // A bot list takes only what was recorded as a bot, and a directory names people, so only a people list asks one.
+  const recorded = input.kind === 'person' ? [] : running.flatMap(instance => kindOf(instance.kind)?.known?.(input.host) ?? [])
+  const recent = input.store.read.recentSenders(RECENT_PEOPLE, input.source, input.kind)
   const query = input.query.trim()
-  if (!query) return { items: distinct([recent, recorded]) }
-  const searchers = running.flatMap(instance => {
+  const searchers = input.kind === 'bot' ? [] : running.flatMap(instance => {
     const search = kindOf(instance.kind)?.search
     return search ? [(typed: string, signal: AbortSignal) => search(input.host, typed, signal)] : []
   })
+  // Nothing was asked of a directory, so the answer says nothing about one.
+  if (!query || !searchers.length) return { items: distinct([recent, recorded]) }
   // One deadline covers every directory, so a slow one costs the answer its waiting time once rather than once per Source.
   const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
   const answers = await Promise.allSettled(searchers.map(search => search(query, signal)))
   const found = answers.flatMap(answer => answer.status === 'fulfilled' ? answer.value : [])
   return { items: distinct([recent, recorded, found]),
-    contactSearch: answers.length > 0 && answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
+    contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
 }
 
 /** The candidates first, then each later group's entries the list does not hold yet, an ID being meaningful only within its Source. */

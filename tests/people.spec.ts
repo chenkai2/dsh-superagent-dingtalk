@@ -64,8 +64,24 @@ it('answers the candidates it already has when no directory could be searched, a
   // dws is missing, says the operator has not used it in a while, or answers too slowly: none of that hides what is already known.
   const failed = { search: async () => { throw new Error('dws exit code 1') } }
   expect(await view(store, failed, '李')).toEqual({ items: [candidate('u1', '陈凯')], contactSearch: 'unavailable' })
-  // With no Source that can search at all, there is nothing to call available either.
-  expect(await view(store, {}, '李')).toEqual({ items: [candidate('u1', '陈凯')], contactSearch: 'unavailable' })
+  // With no Source that can search at all nothing asked a directory, so the answer claims nothing about one.
+  expect(await view(store, {}, '李')).toEqual({ items: [candidate('u1', '陈凯')] })
+  store.close()
+})
+
+it('keeps a bots list to bots: no person of a recent message, no directory, and the robots it recorded', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save({ ...sender('u1', 'dingtalk', '陈凯'), at: '2026-12-01T01:00:00.000Z' })
+  store.triggers.save({ ...sender('bot1', 'dingtalk', '发布机器人'), at: '2026-12-01T02:00:00.000Z', human: false })
+  const people = { known: () => [candidate('bot2', '战报机器人')], search: async () => [candidate('u9', '查到的')] }
+  const of = (kind: 'person' | 'bot', query = '') => peopleView({ store, sources: registry({ dingtalk: people }) as never,
+    host: HOST, query, kind })
+  // A person's ID on a bots list would take away the explicit request they are entitled to, so it is never offered there.
+  expect(await of('bot')).toEqual({ items: [candidate('bot1', '发布机器人'), candidate('bot2', '战报机器人')] })
+  expect(await of('person')).toEqual({ items: [candidate('u1', '陈凯')] })
+  expect(await of('person', '陈')).toEqual({ items: [candidate('u1', '陈凯'), candidate('u9', '查到的')], contactSearch: 'ok' })
+  // A directory names people, so a bots list neither searches one nor reports on the search it did not make.
+  expect(await of('bot', '陈')).toEqual({ items: [candidate('bot1', '发布机器人'), candidate('bot2', '战报机器人')] })
   store.close()
 })
 
