@@ -1,4 +1,4 @@
-/** The candidate IDs a Policy list offers instead of asking a person to copy one: the senders recent Triggers name, and the Sources' directories. */
+/** The candidate IDs a Policy list offers instead of asking a person to copy one: what the Sources already recorded, and their directories. */
 import type { SourceHost } from '../sources/host.ts'
 import type { PersonCandidate } from '../sources/kind.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -6,11 +6,8 @@ import type { Store } from './store.ts'
 
 /** How many recent senders a list offers: enough for a group's regulars, and short enough to read without scrolling. */
 export const RECENT_PEOPLE = 20
-/** Deadline of one directory search. Past it the senders already recorded still answer, so typing a name never blocks the form. */
+/** Deadline of one directory search. Past it the candidates already recorded still answer, so a typed name never blocks the form. */
 export const PEOPLE_SEARCH_MS = 5_000
-
-/** One Source's directory, asked by name; it rejects with the reason it could not answer. */
-export type DirectorySearch = (query: string, signal: AbortSignal) => Promise<PersonCandidate[]>
 
 /** The candidates a Policy list can offer, and whether every Source that could search a directory did. */
 export interface PeopleView {
@@ -20,41 +17,35 @@ export interface PeopleView {
 }
 
 /**
- * The directory searches of every installed Source that has one and is enabled.
- * @param sources The Source registry, which decides whether a kind is running.
- * @param host The Source host, whose `context` gives each kind its commands and configuration.
- * @param only The one kind to ask, when a list belongs to a single Source.
- * @returns One search per such Source, in registry order.
- */
-export function directorySearches(sources: SourceRegistry, host: SourceHost, only?: string): DirectorySearch[] {
-  return sources.instances().flatMap(instance => {
-    const search = instance.installed && instance.enabled && (!only || instance.id === only)
-      ? sources.kind(instance.kind)?.people?.search : undefined
-    return search ? [(query: string, signal: AbortSignal) => search(host, query, signal)] : []
-  })
-}
-
-/**
- * The candidates of a Policy list: every sender the recent Triggers name, most recent first, followed by what the
- * directories answer for `query`. A failed search leaves those senders in the answer, so the list stays usable offline.
- * @param input The store to read senders from, the directory searches to run, the name the operator typed, and the one
- * Source whose senders belong on the list.
+ * The candidates of a Policy list: the senders the recent Triggers name, most recent first, then the bots each Source
+ * recorded before any of their messages became a Trigger, then what the Sources' directories answer for `query`. A
+ * failed search leaves everything already known in the answer, so the list stays usable without the platform.
+ * @param input The store and registry to read from, the Source host whose `context` gives each kind its commands, the
+ * name the operator typed, and the one Source whose candidates belong on the list.
  * @returns The candidates, and whether every search the query asked for answered.
  */
-export async function peopleView(input: { store: Pick<Store, 'read'>; searches: readonly DirectorySearch[];
+export async function peopleView(input: { store: Pick<Store, 'read'>; sources: SourceRegistry; host: SourceHost;
   query: string; source?: string }): Promise<PeopleView> {
+  const running = input.sources.instances().filter(instance => instance.installed && instance.enabled
+    && (!input.source || instance.id === input.source))
+  const kindOf = (id: string) => input.sources.kind(id)?.people
+  const recorded = running.flatMap(instance => kindOf(instance.kind)?.known?.(input.host) ?? [])
   const recent = input.store.read.recentSenders(RECENT_PEOPLE, input.source)
   const query = input.query.trim()
-  if (!query) return { items: recent }
+  if (!query) return { items: distinct([recent, recorded]) }
+  const searchers = running.flatMap(instance => {
+    const search = kindOf(instance.kind)?.search
+    return search ? [(typed: string, signal: AbortSignal) => search(input.host, typed, signal)] : []
+  })
   // One deadline covers every directory, so a slow one costs the answer its waiting time once rather than once per Source.
   const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
-  const answers = await Promise.allSettled(input.searches.map(search => search(query, signal)))
+  const answers = await Promise.allSettled(searchers.map(search => search(query, signal)))
   const found = answers.flatMap(answer => answer.status === 'fulfilled' ? answer.value : [])
-  return { items: distinct([recent, found]), contactSearch: answers.length > 0 && answers.every(answer => answer.status === 'fulfilled')
-    ? 'ok' : 'unavailable' }
+  return { items: distinct([recent, recorded, found]),
+    contactSearch: answers.length > 0 && answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
 }
 
-/** The senders first, then each directory answer the list does not already hold, an ID being meaningful only within its Source. */
+/** The candidates first, then each later group's entries the list does not hold yet, an ID being meaningful only within its Source. */
 function distinct(groups: readonly PersonCandidate[][]): PersonCandidate[] {
   const seen = new Set<string>()
   return groups.flat().filter(candidate => {

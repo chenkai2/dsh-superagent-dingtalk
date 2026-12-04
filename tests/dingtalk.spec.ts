@@ -7,7 +7,7 @@ import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
 import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
-import { searchContacts } from '../src/sources/dingtalk-people.ts'
+import { knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
 import { streamInput } from '../src/sources/dingtalk-stream.ts'
 import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
   from '../src/sources/dingtalk-trigger.ts'
@@ -304,4 +304,11 @@ it('searches the operator\'s directory with dws, preferring a staff ID and keepi
     config: <C,>() => DingtalkConfigSchema.parse({ dwsEnabled: false }) as C }
   await expect(searchContacts(off, '陈')).rejects.toThrow('does not read through dws')
   await expect(searchContacts(search('not json'), '陈')).rejects.toThrow()
+})
+
+it('names the robots its own reads recorded, so a bot is listable before any of its messages becomes a Trigger', () => {
+  const ctx = { state: { get: () => ({ 'bot-1': '发布机器人', 'bot-2': '' }) } }
+  expect(knownBots(ctx as never)).toEqual([{ id: 'bot-1', name: '发布机器人', source: 'dingtalk' }, { id: 'bot-2', name: '',
+    source: 'dingtalk' }])
+  expect(knownBots({ state: { get: () => undefined } } as never)).toEqual([])
 })

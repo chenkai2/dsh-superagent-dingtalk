@@ -11,7 +11,7 @@ import { executionRoot } from './execution-environment.ts'
 import { emptyProjectState, installProjectIndex, ProjectIndex, type LearnedAliases } from './projects.ts'
 import { commandMissing, installedPlugins, profileMcpServers, resolveInstalledProfile, serverTarget,
   workerMountFailures } from './mcp-servers.ts'
-import { directorySearches, peopleView } from './people.ts'
+import { peopleView } from './people.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
@@ -208,7 +208,7 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
     // What a Policy list can offer instead of a typed ID: the recent senders, and a Source's directory by name.
     'GET people': async ({ query }) => {
       const { q, source } = PeopleQuery.parse(query)
-      return peopleView({ store: runtime.store, searches: directorySearches(runtime.sources, runtime.sourceHost, source), query: q,
+      return peopleView({ store: runtime.store, sources: runtime.sources, host: runtime.sourceHost, query: q,
         ...source ? { source } : {} })
     },
     // The folder picker's listing: subdirectories only, and a directory it cannot read answers its reason instead of a

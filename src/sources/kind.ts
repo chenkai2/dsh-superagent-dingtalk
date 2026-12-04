@@ -139,6 +139,13 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
    */
   people?: {
     /**
+     * The IDs this Source recorded before any of their messages became a Trigger, such as a bot seen posting in a group
+     * the read starts at its newest message.
+     * @param host The Source host, whose `context` gives this kind's stored state.
+     * @returns The candidates already known, each naming this kind.
+     */
+    known?(host: SourceHost): PersonCandidate[]
+    /**
      * Searches the platform's directory.
      * @param host The Source host, whose `context` gives this kind's commands and configuration.
      * @param query What the operator typed.

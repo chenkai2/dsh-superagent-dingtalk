@@ -1,6 +1,7 @@
 /** Looks a name up in the DingTalk directory through the operator's desktop `dws`, so a Policy list needs no typed staff ID. */
 import { z } from 'zod'
 import { validItems } from '../infra/commands.ts'
+import { KV } from '../kv.ts'
 import { dwsOf, type DingtalkConfig } from './dingtalk-config.ts'
 import type { SourceContext } from './host.ts'
 import type { PersonCandidate } from './kind.ts'
@@ -38,4 +39,12 @@ export async function searchContacts(ctx: Pick<SourceContext, 'commands' | 'conf
     const id = person.userId || person.openDingTalkId || ''
     return id ? [{ id, name: person.name || person.nick || '', source: SOURCE }] : []
   })
+}
+/**
+ * The robots this Source saw posting, recorded when it reads a group even if their message never became a Trigger.
+ * @param ctx The DingTalk Source context, whose stored state holds the robots seen.
+ * @returns One candidate per robot, named as the platform reported it, or by its ID when it reported no name.
+ */
+export function knownBots(ctx: Pick<SourceContext, 'state'>): PersonCandidate[] {
+  return Object.entries(ctx.state.get(KV.bots(SOURCE)) ?? {}).map(([id, name]) => ({ id, name, source: SOURCE }))
 }
