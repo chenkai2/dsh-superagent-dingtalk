@@ -11,6 +11,7 @@ import { executionRoot } from './execution-environment.ts'
 import { emptyProjectState, installProjectIndex, ProjectIndex, type LearnedAliases } from './projects.ts'
 import { commandMissing, installedPlugins, profileMcpServers, resolveInstalledProfile, serverTarget,
   workerMountFailures } from './mcp-servers.ts'
+import { directorySearches, peopleView } from './people.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
@@ -23,6 +24,7 @@ import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
 import type { Health } from '../sources/host.ts'
+import type { SourceHost } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
@@ -41,6 +43,8 @@ export interface HttpHost {
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
   readonly sources: SourceRegistry
+  /** The Source host the candidates of a Policy list are looked up through, which gives each kind its commands. */
+  readonly sourceHost: SourceHost
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'preview' | 'save' | 'defaultChanged'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels' | 'check'>
@@ -173,6 +177,7 @@ const PromptsQuery = z.object({ revision: count.optional(), offset: count.defaul
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
+const PeopleQuery = z.object({ q: z.string().catch(''), source: z.string().catch('') })
 
 function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
   const { store } = runtime
@@ -200,6 +205,12 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
     },
     'POST sources/:id/labels': ({ params }) => runtime.settings.refreshLabels(params.id),
     'GET sources/:id/check': async ({ params }) => runtime.settings.check(params.id),
+    // What a Policy list can offer instead of a typed ID: the recent senders, and a Source's directory by name.
+    'GET people': async ({ query }) => {
+      const { q, source } = PeopleQuery.parse(query)
+      return peopleView({ store: runtime.store, searches: directorySearches(runtime.sources, runtime.sourceHost, source), query: q,
+        ...source ? { source } : {} })
+    },
     // The folder picker's listing: subdirectories only, and a directory it cannot read answers its reason instead of a
     // failure, so the picker shows why and still steps up out of it.
     'GET browse': ({ query }) => browse(query.path, store.settings().executor.directory),

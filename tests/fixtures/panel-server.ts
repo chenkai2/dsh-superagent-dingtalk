@@ -109,6 +109,8 @@ export interface PanelServer {
   skippedPlugins?: ApiResponse<'GET executor/extras'>['skipped']
   /** What the read-only folder browser answers for one asked path, so a test can show a cut or unreadable directory. */
   browse: (path: string | undefined) => ApiResponse<'GET browse'>
+  /** The candidates the fake host answers for a Policy list's ID column, and whether its directory could be searched. */
+  people: ApiResponse<'GET people'>
   /** Count of responses not yet consumed by the client. */
   pending: number
   form?: ConfigForm<Record<string, unknown>> | undefined
@@ -258,6 +260,7 @@ function initial(): PanelServer {
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
+    people: { items: [] },
     browse: browseAnswer,
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
@@ -330,6 +333,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     plugins: [{ name: 'dsh-free-search', version: '0.9.60' }], skipped: server.skippedPlugins ?? [],
     failures: server.mountFailures ?? [] }) },
   'GET sources/:id/check': { answer: () => ({ ok: true, items: [] }) },
+  // A Policy list's candidates: the recent senders, plus whatever the fixture would have a directory answer.
+  'GET people': { query: ['q', 'source'], answer: () => server.people },
   'GET browse': { query: ['path'], answer: ({ query }) => server.browse(query.path) },
   'POST sources/:id/labels': { answer: () => {
     // Label refresh failures come from the bot CLI and are returned verbatim.
