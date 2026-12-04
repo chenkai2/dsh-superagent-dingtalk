@@ -38,22 +38,29 @@ export async function peopleView(input: { store: Pick<Store, 'read'>; sources: S
     return search ? [(typed: string, signal: AbortSignal) => search(input.host, typed, signal)] : []
   })
   // Nothing was asked of a directory, so the answer says nothing about one.
-  if (!query || !searchers.length) return { items: distinct([recent, recorded]) }
+  if (!query || !searchers.length) return { items: appended(recent, recorded) }
   // One deadline covers every directory, so a slow one costs the answer its waiting time once rather than once per Source.
   const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
   const answers = await Promise.allSettled(searchers.map(search => search(query, signal)))
   const found = answers.flatMap(answer => answer.status === 'fulfilled' ? answer.value : [])
-  return { items: distinct([recent, recorded, found]),
+  return { items: appended(recent, recorded, found),
     contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
 }
 
-/** The candidates first, then each later group's entries the list does not hold yet, an ID being meaningful only within its Source. */
-function distinct(groups: readonly PersonCandidate[][]): PersonCandidate[] {
-  const seen = new Set<string>()
-  return groups.flat().filter(candidate => {
-    const key = `${candidate.source}:${candidate.id}`
-    if (!candidate.id || seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+/** An ID means something only within its Source, so it is the pair that decides whether a candidate is already listed. */
+const identifier = (candidate: PersonCandidate): string => `${candidate.source}:${candidate.id}`
+/**
+ * The list first, then each later group's entries it does not already hold. The recent senders are already one entry per
+ * sender, because that query's limit counts senders; a directory or a recorded bot may repeat one, so it is merged here.
+ */
+function appended(list: PersonCandidate[], ...groups: readonly PersonCandidate[][]): PersonCandidate[] {
+  const seen = new Set(list.map(identifier))
+  const items = [...list]
+  for (const candidate of groups.flat()) {
+    const id = identifier(candidate)
+    if (!candidate.id || seen.has(id)) continue
+    seen.add(id)
+    items.push(candidate)
+  }
+  return items
 }
