@@ -12,6 +12,7 @@ import { apply as mountMcpClient, Config as McpClientConfig } from '@deepseek-ai
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
+import { loggerOf } from '../app/host-api.ts'
 import { clearWorkerMountFailure, commandMissing, profileMcpServers, recordWorkerMountFailure, redactMountReason,
   resolveInstalledProfile, type ProfileMcpServer, type ProfileResolution,
   type WorkerMountFailureCode } from '../app/mcp-servers.ts'
@@ -71,7 +72,7 @@ async function alignPrompt(agent: { ctx: Context }, mounted: ReadonlySet<string>
 function reporter(ctx: Context, kind: 'plugin' | 'mcp', name: string) {
   return (code: WorkerMountFailureCode, reason: string): void => {
     const text = redactMountReason(reason)
-    ctx.logger.warn('superagent worker %s %s could not be mounted: %s', kind, name, text)
+    loggerOf(ctx).warn('superagent worker %s %s could not be mounted: %s', kind, name, text)
     recordWorkerMountFailure(kind, name, code, reason)
   }
 }
@@ -176,14 +177,14 @@ export function apply(ctx: Context): void {
     // the watchdog exports only `DSH_HOME`, and a `link:` install runs this module from its checkout, which is inside no
     // profile: neither case lets this file's own location answer the question.
     const profile = resolveInstalledProfile()
-    if (profile.why) ctx.logger.info('superagent worker profile: %s', profile.why)
+    if (profile.why) loggerOf(ctx).info('superagent worker profile: %s', profile.why)
     for (const moduleName of selection.plugins()) await mountPlugin(ctx, agent, moduleName, profile)
     const composition = profileMcpServers(profile.dir)
     // A profile that cannot be named at all is a failure to report, not one to describe as a composition that has no rows.
     const problem = profile.dir ? composition.problem : profile.problem ?? composition.problem
     const servers = composition.servers
     const names = selection.enabled()
-    if (names.length && problem) ctx.logger.warn('superagent worker MCP: %s', redactMountReason(problem))
+    if (names.length && problem) loggerOf(ctx).warn('superagent worker MCP: %s', redactMountReason(problem))
     const observing = names.map(name => mountServer(ctx, agent, name, servers, problem, mounted))
     // The prompt is aligned after mounting: a mounted server registers its own section, and the later registration in one
     // scope is the one that renders.

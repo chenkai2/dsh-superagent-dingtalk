@@ -4,6 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { freezeMessage, MessageId, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
+import { agentsOf, sessionPersistenceOf } from './host-api.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -42,8 +43,8 @@ export class AgentDelivery {
     if (!seen) { seen = { ids: new Set() }; this.seen.set(agent.session, seen) }
     const state = seen
     state.loaded ??= (async () => {
-      await this.ctx.sessionPersistence.flush()
-      await using handle = await this.ctx.sessionPersistence.open(agent.id, 'read')
+      await sessionPersistenceOf(this.ctx).flush()
+      await using handle = await sessionPersistenceOf(this.ctx).open(agent.id, 'read')
       for (let offset = 0; ; ) {
         const { events } = await handle.read(offset, 512)
         if (!events.length) break
@@ -68,7 +69,7 @@ export class AgentDelivery {
     signal.throwIfAborted()
     const seen = await this.history(agent)
     signal.throwIfAborted()
-    if (this.ctx.agents.get(agent.id) !== agent) throw new Error('Delivery target was disposed')
+    if (agentsOf(this.ctx).get(agent.id) !== agent) throw new Error('Delivery target was disposed')
     authorize?.()
     const id = messageId(requestId)
     const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => deliveryId(message) === id)
@@ -81,6 +82,6 @@ export class AgentDelivery {
       else agent.followup(message)
     }
     accepted?.()
-    await this.ctx.sessionPersistence.flush()
+    await sessionPersistenceOf(this.ctx).flush()
   }
 }

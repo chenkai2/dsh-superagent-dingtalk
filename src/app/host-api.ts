@@ -1,13 +1,12 @@
 /**
  * The DSH host services this plugin calls, adapted in one place.
  *
- * Every accessor below names a service whose type comes from a `@deepseek-ai/dsh-*` package, so a DSH release that renames a
- * service, or changes one of its methods, changes this module and nothing else. {@link modelCatalog} and
- * {@link sessionPreset} carry a version difference: each tries the newer DSH surface first, falls back to the older one, and
- * reports what is missing instead of failing on a method that a release does not have.
+ * Every service below is DSH's, its type declared by a `@deepseek-ai/dsh-*` package, so a release that renames a service or
+ * changes one of its methods changes this module and nothing else. {@link modelCatalog} and {@link sessionPreset} also carry a
+ * version difference: each tries the newer DSH surface first and falls back to the older one.
  *
  * The plugin's own services (`orchestrator`, `tickets`, `threads`, `report`, `receive`, `state`, `commands` — the
- * `SourceContext` members declared by `sources/host.ts` and `infra/commands.ts`) are not host services and stay out of here.
+ * `SourceContext` members declared by `sources/host.ts` and `infra/commands.ts`) are not DSH's and stay out of here.
  *
  * The panel imports this module too, so it must not import a Node-only module.
  */
@@ -35,7 +34,7 @@ type VersionedHost = Context & {
 
 /**
  * The catalog of models a person may pick from.
- * @param context The context carrying DSH's settings or Session controller.
+ * @param context The context carrying DSH's model settings or its Session controller.
  * @returns The catalog.
  * @throws when this DSH release exposes no model catalog at all.
  */
@@ -50,7 +49,8 @@ export async function modelCatalog(context: Context): Promise<ModelCatalog> {
  * The preset DSH last selected for a Session.
  *
  * `agentPresets.presetForSession` answers this on a release that knows it; earlier releases record it as the `agentPreset`
- * Session projection. Neither existing is not an error: the caller falls back to the preset the Session was created with.
+ * Session projection. A release exposing neither is not an error: the caller falls back to the preset it created the Session
+ * with.
  * @param context The context carrying DSH's preset registry or projections.
  * @param session The Session to read the selected preset of.
  * @returns The preset id, `null` when the registry says none, or `undefined` when this release records none.
