@@ -8,10 +8,27 @@ import type { SourceContext, SourceHost } from './host.ts'
 
 export interface Localized { zh: string; en: string }
 /**
- * One ID a Policy list can offer instead of asking a person to type it: `id` matches the Source's Policy entries,
- * `name` is what the operator reads it by, and `source` is the kind the ID is only meaningful within.
+ * One person or bot as a Source reported them: every ID it named them by, which is how two forms of one person are
+ * recognised, the name it showed, and the department the platform names, with its place in the organization behind it.
  */
-export interface PersonCandidate { id: string; name: string; source: string }
+export interface KnownPerson { source: string; name: string; ids: string[]; dept?: string; deptPath?: string }
+/** Which form a member's ID is in; a list says so beside the name instead of leaving two same-named people alike. */
+export type PersonIdForm = 'openDingTalkId' | 'staffId' | 'sealed' | 'id'
+/** One further fact beside a candidate that tells two same-named people apart; `hint` says more without taking room. */
+export interface PersonFact { kind: 'staffId' | 'dept'; value: string; hint?: string }
+/**
+ * One line of a Policy list's candidates instead of an ID a person has to copy: `id` is the form worth saving (the one
+ * a later message is most likely to match), `shown` writes it short enough to read, and `facts` carries what separates
+ * two people of one name.
+ */
+export interface PersonCandidate {
+  id: string
+  name: string
+  source: string
+  form: PersonIdForm
+  shown: string
+  facts: PersonFact[]
+}
 /**
  * A rows column of Source IDs that the Source can offer by name: `source` names the kind the candidates come from,
  * `label` is the prompt of the candidate list, and `only` keeps the list to the people or the bots a Policy treats
@@ -140,20 +157,26 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
    */
   people?: {
     /**
-     * The IDs this Source recorded before any of their messages became a Trigger, such as a bot seen posting in a group
-     * the read starts at its newest message.
+     * The people this Source recorded before any of their messages became a Trigger, such as a bot seen posting in a
+     * group the read starts at its newest message.
      * @param host The Source host, whose `context` gives this kind's stored state.
-     * @returns The candidates already known, each naming this kind.
+     * @returns Those people, each naming this kind.
      */
-    known?(host: SourceHost): PersonCandidate[]
+    known?(host: SourceHost): KnownPerson[]
     /**
      * Searches the platform's directory.
      * @param host The Source host, whose `context` gives this kind's commands and configuration.
      * @param query What the operator typed.
      * @param signal Stops the search, which the panel bounds to a few seconds.
-     * @returns The candidates the directory names, `source` being this kind's ID.
+     * @returns The people the directory names, `source` being this kind's ID.
      */
-    search(host: SourceHost, query: string, signal: AbortSignal): Promise<PersonCandidate[]>
+    search?(host: SourceHost, query: string, signal: AbortSignal): Promise<KnownPerson[]>
+    /**
+     * Names one person for a list, and chooses the form a save writes: the one a later message is most likely to match.
+     * @param person Every ID the Source reported for them, merged, with the name and department it showed.
+     * @returns The candidate line, whose `id` is what a Policy entry then holds.
+     */
+    describe(person: KnownPerson): PersonCandidate
   }
   /** Rereads display names for row keys (such as chat names), stores the resolved names in `KV.sources.labels(kind)`, and returns them. */
   refreshLabels?(host: SourceHost, signal?: AbortSignal): Promise<Record<string, string>>

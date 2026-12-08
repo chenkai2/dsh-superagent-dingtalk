@@ -1,11 +1,13 @@
-/** The candidate IDs a Policy list offers instead of asking a person to copy one: what the Sources already recorded, and their directories. */
+/** The candidate IDs a Policy list offers instead of asking a person to copy one: what the Sources reported, merged into people. */
 import type { SourceHost } from '../sources/host.ts'
-import type { PersonCandidate } from '../sources/kind.ts'
+import type { KnownPerson, PersonCandidate } from '../sources/kind.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Store } from './store.ts'
 
-/** How many recent senders a list offers: enough for a group's regulars, and short enough to read without scrolling. */
+/** How many senders a list shows: enough for a group's regulars, and short enough to read without scrolling. */
 export const RECENT_PEOPLE = 20
+/** How many of the newest Triggers a list reads to find them, a scan because one person may hold many messages. */
+export const RECENT_SENDERS_SCAN = 500
 /** Deadline of one directory search. Past it the candidates already recorded still answer, so a typed name never blocks the form. */
 export const PEOPLE_SEARCH_MS = 5_000
 
@@ -16,10 +18,13 @@ export interface PeopleView {
   contactSearch?: 'ok' | 'unavailable'
 }
 
+/** One person as the Sources reported them: whether a recent message names them, and whether a search asked for them. */
+interface Reported { person: KnownPerson; recent: boolean; searched: boolean }
+
 /**
- * The candidates of a Policy list: the senders the recent Triggers name, most recent first, then the bots each Source
+ * The candidates of a Policy list: the senders the recent Triggers name, most recent first, then the people each Source
  * recorded before any of their messages became a Trigger, then what the Sources' directories answer for `query`. A
- * failed search leaves everything already known in the answer, so the list stays usable without the platform.
+ * failed search leaves everything already reported in the answer, so the list stays usable without the platform.
  * @param input The store and registry to read from, the Source host whose `context` gives each kind its commands, the
  * name the operator typed, the one Source whose candidates belong on the list, and whether it lists people or bots.
  * @returns The candidates, and whether every search the query asked for answered.
@@ -28,39 +33,104 @@ export async function peopleView(input: { store: Pick<Store, 'read'>; sources: S
   query: string; source?: string; kind?: 'person' | 'bot' }): Promise<PeopleView> {
   const running = input.sources.instances().filter(instance => instance.installed && instance.enabled
     && (!input.source || instance.id === input.source))
-  const kindOf = (id: string) => input.sources.kind(id)?.people
+  const people = (id: string) => input.sources.kind(id)?.people
+  const reported: Reported[] = input.store.read.recentSenders(RECENT_SENDERS_SCAN, input.source, input.kind)
+    .map(person => ({ person, recent: true, searched: false }))
   // A bot list takes only what was recorded as a bot, and a directory names people, so only a people list asks one.
-  const recorded = input.kind === 'person' ? [] : running.flatMap(instance => kindOf(instance.kind)?.known?.(input.host) ?? [])
-  const recent = input.store.read.recentSenders(RECENT_PEOPLE, input.source, input.kind)
+  if (input.kind !== 'person') {
+    for (const instance of running) for (const person of people(instance.kind)?.known?.(input.host) ?? [])
+      reported.push({ person, recent: false, searched: false })
+  }
   const query = input.query.trim()
   const searchers = input.kind === 'bot' ? [] : running.flatMap(instance => {
-    const search = kindOf(instance.kind)?.search
+    const search = people(instance.kind)?.search
     return search ? [(typed: string, signal: AbortSignal) => search(input.host, typed, signal)] : []
   })
   // Nothing was asked of a directory, so the answer says nothing about one.
-  if (!query || !searchers.length) return { items: appended(recent, recorded) }
+  if (!query || !searchers.length) return { items: named(input.sources, reported) }
   // One deadline covers every directory, so a slow one costs the answer its waiting time once rather than once per Source.
   const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
   const answers = await Promise.allSettled(searchers.map(search => search(query, signal)))
-  const found = answers.flatMap(answer => answer.status === 'fulfilled' ? answer.value : [])
-  return { items: appended(recent, recorded, found),
+  for (const answer of answers) {
+    if (answer.status !== 'fulfilled') continue
+    for (const person of answer.value) reported.push({ person, recent: false, searched: true })
+  }
+  return { items: named(input.sources, reported),
     contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
 }
 
-/** An ID means something only within its Source, so it is the pair that decides whether a candidate is already listed. */
-const identifier = (candidate: PersonCandidate): string => `${candidate.source}:${candidate.id}`
 /**
- * The list first, then each later group's entries it does not already hold. The recent senders are already one entry per
- * sender, because that query's limit counts senders; a directory or a recorded bot may repeat one, so it is merged here.
+ * Merges the reports into one line per person and names each through its Source, which chooses the ID to save.
+ *
+ * Two reports are the same person when any ID they carry is the same, because a message reports the ID it addresses
+ * with and the staff ID behind it together: the encrypted form of one person and their open ID therefore become one
+ * line instead of two. The senders are capped so a busy Source fills a dropdown, while a person only a directory or a
+ * record names is kept on top of that budget, since those are few and were asked for by name.
+ * @param sources The Source registry, which describes each person in the vocabulary of their own kind.
+ * @param reported Every report, in the order a list should consider them.
+ * @returns One candidate per person, in that order.
  */
-function appended(list: PersonCandidate[], ...groups: readonly PersonCandidate[][]): PersonCandidate[] {
-  const seen = new Set(list.map(identifier))
-  const items = [...list]
-  for (const candidate of groups.flat()) {
-    const id = identifier(candidate)
-    if (!candidate.id || seen.has(id)) continue
-    seen.add(id)
-    items.push(candidate)
+function named(sources: SourceRegistry, reported: readonly Reported[]): PersonCandidate[] {
+  const groups = group(reported)
+  const items: PersonCandidate[] = []
+  let senders = 0
+  for (const { person, recent, searched } of groups) {
+    // A person a search asked for is listed even past the senders' budget, or typing a name would find nobody.
+    if (recent && !searched && senders >= RECENT_PEOPLE) continue
+    if (recent) senders += 1
+    // A kind that names nobody itself still has senders, so the list shows their ID as what it is.
+    const candidate = (sources.kind(person.source)?.people?.describe ?? unnamed)(person)
+    // A person with no ID cannot be saved on a list, whatever a Source's report claimed.
+    if (candidate.id) items.push(candidate)
   }
   return items
+}
+
+/**
+ * Groups reports into people: every ID a report carries belongs to one person, so a report joins the person an earlier
+ * one already named by any of its IDs. That is the only way the encrypted and the plain form of one person meet, since
+ * each arrives in a different message. A group keeps the newest non-empty name and the first department reported.
+ * @param reported Every report, newest first.
+ * @returns One group per person, in the order the first report of them appeared, each flagged when a Trigger named them.
+ */
+function group(reported: readonly Reported[]): Reported[] {
+  const parent = reported.map((_, index) => index)
+  const find = (index: number): number => parent[index] === index ? index : (parent[index] = find(parent[index]!))
+  const union = (a: number, b: number): void => {
+    const left = find(a), right = find(b)
+    // The earliest report stays the root, which keeps the list in the order a person was first heard from.
+    if (left !== right) parent[Math.max(left, right)] = Math.min(left, right)
+  }
+  const known = new Map<string, number>()
+  reported.forEach(({ person }, index) => {
+    for (const id of person.ids) {
+      const key = `${person.source}:${id}`
+      const earlier = known.get(key)
+      if (earlier === undefined) known.set(key, index)
+      else union(index, earlier)
+    }
+  })
+  const groups = new Map<number, Reported>()
+  reported.forEach(({ person, recent, searched }, index) => {
+    const root = find(index)
+    const group = groups.get(root)
+    if (!group) { groups.set(root, { person: { ...person, ids: [...person.ids] }, recent, searched }); return }
+    group.person.ids.push(...person.ids)
+    if (!group.person.name) group.person.name = person.name
+    if (!group.person.dept) group.person.dept = person.dept
+    if (!group.person.deptPath) group.person.deptPath = person.deptPath
+    group.recent ||= recent
+    group.searched ||= searched
+  })
+  return [...groups.values()].map(item => ({ ...item, person: { ...item.person, ids: [...new Set(item.person.ids)] } }))
+}
+
+/**
+ * Names a person whose Source says nothing about how its IDs are written: the first ID it reported, written whole.
+ * @param person The IDs and name one Source reported.
+ * @returns The candidate line, its form left as a plain ID.
+ */
+function unnamed(person: KnownPerson): PersonCandidate {
+  const id = person.ids[0] ?? ''
+  return { id, name: person.name, source: person.source, form: 'id', shown: id, facts: [] }
 }
