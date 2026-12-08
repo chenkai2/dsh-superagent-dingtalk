@@ -8,6 +8,7 @@ import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { describePerson } from '../src/sources/dingtalk-people.ts'
 import { recordWorkerMountFailure, resetWorkerMountFailures } from '../src/app/mcp-servers.ts'
 import { SetupError } from '../src/setup.ts'
 
@@ -134,17 +135,18 @@ it('reports on the Execution settings the mounts that failed, so a person sees t
 
 it('offers the IDs a Policy list can name, and says when a Source could not search its directory', async () => {
   const call = serve({
-    store: { read: { recentSenders: (limit: number, source?: string) => [{ id: 'u1', name: '陈凯', source: source ?? 'any' }] } },
+    store: { read: { recentSenders: (limit: number, source?: string) => [{ source: source ?? 'dingtalk', name: '陈凯',
+      ids: ['11561'] }] } },
     sources: { instances: () => [{ id: 'dingtalk', kind: 'dingtalk', installed: true, enabled: true }],
-      kind: () => ({ people: { search: async () => { throw new Error('dws exited with code 1') } } }) },
+      kind: () => ({ people: { describe: describePerson, search: async () => { throw new Error('dws exited with code 1') } } }) },
     sourceHost: {},
   })
-  // The Source narrows both what arrived and what a directory may answer to one kind.
-  expect(await call('GET', 'people?source=dingtalk&q=%E9%99%88')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯',
-    source: 'dingtalk' }], contactSearch: 'unavailable' } })
+  const sender = { id: '11561', name: '陈凯', source: 'dingtalk', form: 'staffId', shown: '11561', facts: [] }
+  // The Source narrows what arrived, and the search that could not answer leaves the sender named.
+  expect(await call('GET', 'people?source=dingtalk&q=%E9%99%88')).toEqual({ status: 200, body: { items: [sender],
+    contactSearch: 'unavailable' } })
   // Without a typed name nothing waited on a directory, so the answer reports none.
-  expect(await call('GET', 'people')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯', source: 'any' }] } })
+  expect(await call('GET', 'people')).toEqual({ status: 200, body: { items: [sender] } })
   // A bots list is answered without asking a directory at all, so it claims nothing about one either.
-  expect(await call('GET', 'people?kind=bot&q=%E9%99%88')).toEqual({ status: 200, body: { items: [{ id: 'u1', name: '陈凯',
-    source: 'any' }] } })
+  expect(await call('GET', 'people?kind=bot&q=%E9%99%88')).toEqual({ status: 200, body: { items: [sender] } })
 })

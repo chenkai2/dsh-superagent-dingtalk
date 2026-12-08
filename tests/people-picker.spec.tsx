@@ -18,6 +18,9 @@ const FIELD: FieldSpec = { key: 'allowed', type: 'rows', label: { zh: '能发起
   { key: 'id', type: 'text', label: { zh: 'staffId / openDingTalkId', en: 'staffId / openDingTalkId' }, pattern: '[^\\s]+',
     people: { source: 'dingtalk', only: 'person', label: { zh: '选择候选，或直接填 id', en: 'Pick a candidate, or type an id' } } },
   { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] }
+/** The ciphertext form Stream reports, and the open ID a history read or the directory reports. */
+const SEALED = '$:LWCP_v1:$DTfPimNSWhwVJ9fvWaJrnXzcv8PiUJ5s'
+const OPEN = 'DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt'
 type Row = Record<string, string>
 
 let root: Root | undefined
@@ -42,6 +45,9 @@ function host(people: () => ApiResponse<'GET people'>, asked: string[] = []) {
 }
 const answer = (items: ApiResponse<'GET people'>['items'], contactSearch?: 'ok' | 'unavailable'):
 ApiResponse<'GET people'> => ({ items, ...contactSearch ? { contactSearch } : {} })
+/** One candidate as the host writes it, with the parts a list needs to tell two same-named people apart. */
+const candidate = (fields: Partial<ApiResponse<'GET people'>['items'][number]> & { id: string }): ApiResponse<'GET people'>['items'][number] =>
+  ({ name: '', source: 'dingtalk', form: 'openDingTalkId', shown: '', facts: [], ...fields })
 
 async function mount(row: Row = { id: '', name: '' }) {
   rows = [row]
@@ -56,14 +62,14 @@ const idField = () => document.querySelector<HTMLInputElement>('.dt-people input
 const candidates = () => [...document.querySelectorAll<HTMLElement>('.dt-people-choice')].map(button => button.textContent)
 
 it('lists the candidates a Source already knows when the ID field is focused, and fills the row with the one clicked', async () => {
-  const asked = host(() => answer([{ id: '11561', name: '陈凯', source: 'dingtalk' },
-    { id: 'DXiP2', name: '小李', source: 'dingtalk' }]))
+  const asked = host(() => answer([candidate({ id: '11561', name: '陈凯', form: 'staffId', shown: '11561' }),
+    candidate({ id: 'DXiP2', name: '小李', shown: '…XiP2' })]))
   await mount()
   expect(candidates()).toEqual([])
   await act(async () => { idField().focus() })
   await flush()
   expect(asked).toEqual(['?source=dingtalk&kind=person'])
-  expect(candidates()).toEqual(['陈凯 — 11561', '小李 — DXiP2'])
+  expect(candidates()).toEqual(['陈凯 · 员工ID 11561', '小李 · 钉钉ID …XiP2'])
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
   await flush()
   expect(idField().value).toBe('11561')
@@ -73,7 +79,7 @@ it('lists the candidates a Source already knows when the ID field is focused, an
 })
 
 it('searches the directory for a typed name and still accepts an ID neither route knows', async () => {
-  const asked = host(() => answer([{ id: '11561', name: '陈凯', source: 'dingtalk' }], 'ok'))
+  const asked = host(() => answer([candidate({ id: '11561', name: '陈凯', form: 'staffId', shown: '11561' })], 'ok'))
   await mount()
   await act(async () => { idField().focus() })
   await flush()
@@ -84,7 +90,7 @@ it('searches the directory for a typed name and still accepts an ID neither rout
   // Typing pauses before the directory is asked, so a name costs one search rather than one per letter.
   await flush(400)
   expect(asked).toEqual(['?source=dingtalk&kind=person', '?source=dingtalk&kind=person&q=%E9%99%88%E5%87%AF'])
-  expect(candidates()).toEqual(['陈凯 — 11561'])
+  expect(candidates()).toEqual(['陈凯 · 员工ID 11561'])
   // The field is not a select: a person nobody has seen and no directory names is still reachable by ID.
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(idField(), 'hand-typed-id')
@@ -95,7 +101,7 @@ it('searches the directory for a typed name and still accepts an ID neither rout
 })
 
 it('says a directory could not be searched, and leaves the field usable while a saved row stays editable', async () => {
-  host(() => answer([{ id: '11561', name: '陈凯', source: 'dingtalk' }], 'unavailable'))
+  host(() => answer([candidate({ id: '11561', name: '陈凯', form: 'staffId', shown: '11561' })], 'unavailable'))
   await mount({ id: '11561', name: '陈凯' })
   // A row that is already saved keeps its candidates and its editable ID, which a chosen-only column would have hidden.
   expect(idField().value).toBe('11561')
@@ -103,10 +109,40 @@ it('says a directory could not be searched, and leaves the field usable while a 
   // Focusing an ID that is already on the row asks the directory for it, which costs the one search's answer time.
   await flush(400)
   expect(document.querySelector('.dt-people-note')?.textContent).toBe(zh.peopleUnavailable)
-  expect(candidates()).toEqual(['陈凯 — 11561'])
+  expect(candidates()).toEqual(['陈凯 · 员工ID 11561'])
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(idField(), 'another-id')
     idField().dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(rows[0]).toEqual({ id: 'another-id', name: '陈凯' })
+})
+it('writes two people of one name apart by their ID form and staff ID, and saves the plain ID a candidate stands for', async () => {
+  host(() => answer([
+    candidate({ id: OPEN, name: '陈凯', shown: '…YLhmt', facts: [{ kind: 'staffId', value: '11561' },
+      { kind: 'dept', value: '运营研发部' }] }),
+    candidate({ id: 'DXiPwg5VWNUWXykVh9n5BuobgpokqP4lcS', name: '陈凯', shown: '…p4lcS', facts: [{ kind: 'staffId',
+      value: '231604' }] }),
+  ]))
+  await mount()
+  await act(async () => { idField().focus() })
+  await flush()
+  // A bare name would leave these two indistinguishable; the form, the tail and the staff ID separate them.
+  expect(candidates()).toEqual(['陈凯 · 钉钉ID …YLhmt · 员工ID 11561 · 部门 运营研发部',
+    '陈凯 · 钉钉ID …p4lcS · 员工ID 231604'])
+  await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
+  await flush()
+  // The candidate's ID is the plain form the host chose, so the row never ends up holding the encrypted one.
+  expect(idField().value).toBe(OPEN)
+  expect(document.querySelector('.dt-people-caveat')).toBeNull()
+})
+
+it('warns in the row when the ID it holds is only the encrypted form', async () => {
+  host(() => answer([candidate({ id: SEALED, name: '陈凯', form: 'sealed', shown: '…iUJ5s' })]))
+  await mount({ id: SEALED, name: '陈凯' })
+  // Read without opening the list: the row itself says the ID may stop matching.
+  expect(document.querySelector('.dt-people-caveat')?.textContent).toBe(zh.peopleSealed)
+  // The row already holds an ID, so the list that would replace it waits for typing to pause.
+  await act(async () => { idField().focus() })
+  await flush(400)
+  expect(candidates()).toEqual(['陈凯 · 密文 …iUJ5s'])
 })

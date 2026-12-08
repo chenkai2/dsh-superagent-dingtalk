@@ -7,7 +7,7 @@ import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
 import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
-import { knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
+import { describePerson, idForm, knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
 import { streamInput } from '../src/sources/dingtalk-stream.ts'
 import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
   from '../src/sources/dingtalk-trigger.ts'
@@ -280,7 +280,7 @@ it('parses the group list a dws read prints, and keeps the stored names when the
   await expect(refreshGroupNames(listing('not json'))).resolves.toBe(stored)
 })
 
-it('searches the operator\'s directory with dws, preferring a staff ID and keeping the name the list shows', async () => {
+it('searches the operator\'s directory with dws and keeps every ID one result carries', async () => {
   const calls: string[][] = []
   const search = (output: string) => {
     // The signal a caller bounds the search with comes back as the same runner, so the recorded call is the real one.
@@ -295,9 +295,13 @@ it('searches the operator\'s directory with dws, preferring a staff ID and keepi
     { userId: null, openDingTalkId: 'DXiP2', name: null, nick: '小李' },
     // Someone neither ID names cannot be put on a list.
     { userId: null, openDingTalkId: null, name: '无号' },
+    // A department is reported by other queries, so it is read when this one carries it and left out when it does not.
+    { userId: '231604', openDingTalkId: 'DXiP3', name: '陈凯', orgName: '运营研发部' },
   ], success: true })
   await expect(searchContacts(search(page), '陈')).resolves.toEqual([
-    { id: '11561', name: '陈凯', source: 'dingtalk' }, { id: 'DXiP2', name: '小李', source: 'dingtalk' }])
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
+    { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'], dept: '运营研发部' }])
   expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json']])
   // A source that does not read through dws has no directory to ask, and says so rather than waiting on a command.
   const off = { commands: { run: async () => { throw new Error('must not run') } } as never,
@@ -307,8 +311,26 @@ it('searches the operator\'s directory with dws, preferring a staff ID and keepi
 })
 
 it('names the robots its own reads recorded, so a bot is listable before any of its messages becomes a Trigger', () => {
-  const ctx = { state: { get: () => ({ 'bot-1': '发布机器人', 'bot-2': '' }) } }
-  expect(knownBots(ctx as never)).toEqual([{ id: 'bot-1', name: '发布机器人', source: 'dingtalk' }, { id: 'bot-2', name: '',
-    source: 'dingtalk' }])
+  const ctx = { state: { get: () => ({ '99001': '发布机器人', '99002': '' }) } }
+  expect(knownBots(ctx as never)).toEqual([{ source: 'dingtalk', name: '发布机器人', ids: ['99001'] },
+    { source: 'dingtalk', name: '', ids: ['99002'] }])
   expect(knownBots({ state: { get: () => undefined } } as never)).toEqual([])
+})
+
+it('tells the forms a member ID arrives in apart, and saves the plainest one the person was reported under', () => {
+  // Stream reports the encrypted form with the staff ID behind it; a history read reports the open ID.
+  expect([idForm('$:LWCP_v1:$AAAA'), idForm('11561'), idForm('DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt')])
+    .toEqual(['sealed', 'staffId', 'openDingTalkId'])
+  const known = (ids: string[], more: object = {}) => ({ source: 'dingtalk', name: '陈凯', ids, ...more })
+  // The open ID is what a later message is likeliest to match, so it is what a save writes; the staff ID becomes a fact.
+  expect(describePerson(known(['$:LWCP_v1:$AAAA', '11561', 'DXiP1']))).toEqual({ id: 'DXiP1', name: '陈凯',
+    source: 'dingtalk', form: 'openDingTalkId', shown: 'DXiP1', facts: [{ kind: 'staffId', value: '11561' }] })
+  // With no open ID, the staff ID is still plain enough to match; only an encrypted form alone is what gets saved last.
+  expect(describePerson(known(['$:LWCP_v1:$AAiUJ5s', '11561']))).toMatchObject({ id: '11561', form: 'staffId', shown: '11561' })
+  expect(describePerson(known(['$:LWCP_v1:$AAiUJ5s']))).toMatchObject({ id: '$:LWCP_v1:$AAiUJ5s', form: 'sealed',
+    shown: '…iUJ5s' })
+  // A long open ID is written by its tail, and a department the directory named is shown beside it.
+  const open = 'DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt'
+  expect(describePerson(known([open], { dept: '运营研发部' }))).toMatchObject({ shown: '…YLhmt',
+    facts: [{ kind: 'dept', value: '运营研发部' }] })
 })
