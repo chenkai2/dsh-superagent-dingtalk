@@ -9,13 +9,13 @@ import type { SourceContext, SourceHost } from './host.ts'
 export interface Localized { zh: string; en: string }
 /**
  * One person or bot as a Source reported them: every ID it named them by, which is how two forms of one person are
- * recognised, the name it showed, and the department or organization when the platform names one.
+ * recognised, the name it showed, and the department the platform names, with its place in the organization behind it.
  */
-export interface KnownPerson { source: string; name: string; ids: string[]; dept?: string }
+export interface KnownPerson { source: string; name: string; ids: string[]; dept?: string; deptPath?: string }
 /** Which form a member's ID is in; a list says so beside the name instead of leaving two same-named people alike. */
 export type PersonIdForm = 'openDingTalkId' | 'staffId' | 'sealed' | 'id'
-/** One further fact beside a candidate that tells two same-named people apart. */
-export interface PersonFact { kind: 'staffId' | 'dept'; value: string }
+/** One further fact beside a candidate that tells two same-named people apart; `hint` says more without taking room. */
+export interface PersonFact { kind: 'staffId' | 'dept'; value: string; hint?: string }
 /**
  * One line of a Policy list's candidates instead of an ID a person has to copy: `id` is the form worth saving (the one
  * a later message is most likely to match), `shown` writes it short enough to read, and `facts` carries what separates

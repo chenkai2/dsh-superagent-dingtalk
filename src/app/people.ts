@@ -118,6 +118,7 @@ function group(reported: readonly Reported[]): Reported[] {
     group.person.ids.push(...person.ids)
     if (!group.person.name) group.person.name = person.name
     if (!group.person.dept) group.person.dept = person.dept
+    if (!group.person.deptPath) group.person.deptPath = person.deptPath
     group.recent ||= recent
     group.searched ||= searched
   })

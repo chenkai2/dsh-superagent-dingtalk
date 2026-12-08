@@ -119,16 +119,22 @@ it('says a directory could not be searched, and leaves the field usable while a 
 it('writes two people of one name apart by their ID form and staff ID, and saves the plain ID a candidate stands for', async () => {
   host(() => answer([
     candidate({ id: OPEN, name: '陈凯', shown: '…YLhmt', facts: [{ kind: 'staffId', value: '11561' },
-      { kind: 'dept', value: '运营研发部' }] }),
+      { kind: 'dept', value: '运营研发部', hint: '新浪集团-微博-微博研发中心-运营研发部' }] }),
     candidate({ id: 'DXiPwg5VWNUWXykVh9n5BuobgpokqP4lcS', name: '陈凯', shown: '…p4lcS', facts: [{ kind: 'staffId',
-      value: '231604' }] }),
+      value: '231604' }, { kind: 'dept', value: '信息安全部', hint: '新浪集团-微博-微博研发中心-信息安全部' }] }),
   ]))
   await mount()
   await act(async () => { idField().focus() })
   await flush()
   // A bare name would leave these two indistinguishable; the form, the tail and the staff ID separate them.
+  // Each row carries its own department, which is what tells these two apart beyond the ID tail.
   expect(candidates()).toEqual(['陈凯 · 钉钉ID …YLhmt · 员工ID 11561 · 部门 运营研发部',
-    '陈凯 · 钉钉ID …p4lcS · 员工ID 231604'])
+    '陈凯 · 钉钉ID …p4lcS · 员工ID 231604 · 部门 信息安全部'])
+  // The organization path behind a department waits in the tooltip instead of taking room in the row.
+  expect(document.querySelectorAll('.dt-people-choice')[0]!.getAttribute('title'))
+    .toBe(`${OPEN} · 新浪集团-微博-微博研发中心-运营研发部`)
+  expect(document.querySelectorAll('.dt-people-choice')[1]!.getAttribute('title'))
+    .toBe('DXiPwg5VWNUWXykVh9n5BuobgpokqP4lcS · 新浪集团-微博-微博研发中心-信息安全部')
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
   await flush()
   // The candidate's ID is the plain form the host chose, so the row never ends up holding the encrypted one.

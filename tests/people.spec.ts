@@ -110,14 +110,15 @@ it('adds a recorded bot and the directory\'s people after the senders, one line 
     // A robot seen posting in a group before any of its messages became a Trigger.
     known: () => [person(['99001'], '发布机器人')],
     // The directory names the same person the sender already is, under the open ID this time, plus someone new.
-    search: async () => [person([OPEN, '11561'], '陈凯', { dept: '运营研发部' }), person(['DXiOther', '231604'], '陈凯')],
+    search: async () => [person([OPEN, '11561'], '陈凯', { dept: '运营研发部', deptPath: '新浪集团-微博-运营研发部' }),
+      person(['DXiOther', '231604'], '陈凯')],
   }
   const { items, contactSearch } = await view(store, people, '陈凯')
   expect(contactSearch).toBe('ok')
   // The sender and the directory's first hit are one person, so the open ID the directory knows wins over the staff ID.
   expect(items).toEqual([
     candidate({ id: OPEN, name: '陈凯', shown: '…YLhmt', facts: [{ kind: 'staffId', value: '11561' },
-      { kind: 'dept', value: '运营研发部' }] }),
+      { kind: 'dept', value: '运营研发部', hint: '新浪集团-微博-运营研发部' }] }),
     candidate({ id: '99001', name: '发布机器人', form: 'staffId', shown: '99001' }),
     candidate({ id: 'DXiOther', name: '陈凯', shown: 'DXiOther', facts: [{ kind: 'staffId', value: '231604' }] }),
   ])

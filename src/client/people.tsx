@@ -69,7 +69,7 @@ export function PeopleCell({ label, source, only, prompt, value, onChange }: {
     {open && <ul className="dt-people-list" id={listId}>
       {items.map(item => <li key={`${item.source}:${item.id}`}>
         <button type="button" className="dt-people-choice" aria-current={item.id === value ? 'true' : undefined}
-          title={item.id}
+          title={[item.id, ...item.facts.flatMap(fact => fact.hint ? [fact.hint] : [])].join(t('peopleSeparator'))}
           // Keeping focus in the field means the candidate is still there to click when the press completes.
           onMouseDown={event => event.preventDefault()} onClick={() => choose(item.id)}>
           {describe(t, item)}

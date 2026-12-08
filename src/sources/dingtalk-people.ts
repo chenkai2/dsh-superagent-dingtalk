@@ -19,9 +19,16 @@ const PersonSchema = z.looseObject({
   openDingTalkId: z.string().nullish(),
   name: z.string().nullish(),
   nick: z.string().nullish(),
-  dept: z.string().nullish(),
-  department: z.string().nullish(),
-  orgName: z.string().nullish(),
+})
+/** What `dws contact user get` prints for the IDs it found; an ID the directory does not hold is simply absent. */
+const DirectorySchema = z.looseObject({ result: z.array(z.unknown()).default([]) })
+/** One record of that answer, whose `jobNumber` and `orgUserId` are the staff ID a search result also carries. */
+const RecordSchema = z.looseObject({
+  orgEmployeeModel: z.looseObject({
+    jobNumber: z.string().nullish(),
+    orgUserId: z.string().nullish(),
+    depts: z.array(z.looseObject({ deptName: z.string().nullish(), deptPathName: z.string().nullish() })).default([]),
+  }).nullish(),
 })
 /** How a member's ID is written, from its shape: the encrypted form only ever comes from a message. */
 const SEALED = '$:'
@@ -59,7 +66,7 @@ export function describePerson(person: KnownPerson): PersonCandidate {
   const facts: PersonCandidate['facts'] = []
   // The staff ID beside a different primary ID is the cheapest way to tell two people of one name apart.
   if (staffId && staffId !== id) facts.push({ kind: 'staffId', value: staffId })
-  if (person.dept) facts.push({ kind: 'dept', value: person.dept })
+  if (person.dept) facts.push({ kind: 'dept', value: person.dept, ...person.deptPath ? { hint: person.deptPath } : {} })
   return { id, name: person.name, source: SOURCE, form, shown: shownId(id, form), facts }
 }
 
@@ -83,11 +90,59 @@ export async function searchContacts(ctx: Pick<SourceContext, 'commands' | 'conf
   const output = await ctx.commands.withSignal(signal).run(dwsOf(config).cli,
     ['contact', 'search', '--query', query, '-f', 'json'])
   const found = validItems(PersonSchema, ContactsSchema.parse(JSON.parse(output)).result)
-  return found.flatMap(person => {
+  const people = found.flatMap(person => {
     const ids = [person.openDingTalkId, person.userId].filter((id): id is string => !!id)
-    const dept = person.dept || person.department || person.orgName || undefined
-    return ids.length ? [{ source: SOURCE, name: person.name || person.nick || '', ids, ...dept ? { dept } : {} }] : []
+    return ids.length ? [{ source: SOURCE, name: person.name || person.nick || '', ids }] : []
   })
+  return withDepartments(ctx, people, signal)
+}
+
+/**
+ * Reads the departments a search could not name, for every person it found, in one lookup.
+ *
+ * A search result carries no department, and asking per person would put one subprocess between the form and every
+ * candidate, so the staff IDs go into a single `contact user get --ids`, which answers only for the IDs it holds and in
+ * its own order: each record is filed under the staff ID it names, never under the position it came in.
+ * @param ctx The DingTalk Source context, which already ran the search.
+ * @param people The people that search named, whose staff IDs are what the directory indexes them by.
+ * @param signal Stops the lookup with the search's own deadline, so a slow directory costs no more than the search did.
+ * @returns The same people, with the department of each record that named one; a failed lookup leaves them as they are.
+ */
+async function withDepartments(ctx: Pick<SourceContext, 'commands' | 'config'>, people: KnownPerson[],
+  signal?: AbortSignal): Promise<KnownPerson[]> {
+  const staff = [...new Set(people.flatMap(person => person.ids.filter(id => idForm(id) === 'staffId')))]
+  const config = ctx.config<DingtalkConfig>(SOURCE)
+  if (!staff.length || !config || config.dwsEnabled === false) return people
+  let found: Map<string, { dept?: string; deptPath?: string }>
+  try {
+    const output = await ctx.commands.withSignal(signal).run(dwsOf(config).cli,
+      ['contact', 'user', 'get', '--ids', staff.join(','), '-f', 'json'])
+    found = departmentsById(DirectorySchema.parse(JSON.parse(output)).result)
+  } catch {
+    // A thinner row is not a failed one: the IDs the operator came for are already known, and a department is extra.
+    return people
+  }
+  return people.map(person => {
+    const record = person.ids.map(id => found.get(id)).find(record => record !== undefined)
+    return record ? { ...person, ...record } : person
+  })
+}
+
+/**
+ * Files each directory record under the staff ID it names.
+ * @param records The answer of `contact user get`, one record per ID the directory holds.
+ * @returns The department of each, short name and organization path, keyed by staff ID.
+ */
+function departmentsById(records: readonly unknown[]): Map<string, { dept?: string; deptPath?: string }> {
+  const result = new Map<string, { dept?: string; deptPath?: string }>()
+  for (const record of validItems(RecordSchema, records)) {
+    const model = record.orgEmployeeModel
+    const staffId = model?.jobNumber || model?.orgUserId
+    if (!model || !staffId) continue
+    const dept = model.depts.find(entry => entry.deptName)
+    result.set(staffId, { ...dept?.deptName ? { dept: dept.deptName } : {}, ...dept?.deptPathName ? { deptPath: dept.deptPathName } : {} })
+  }
+  return result
 }
 
 /**

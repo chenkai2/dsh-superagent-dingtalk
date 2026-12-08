@@ -280,34 +280,70 @@ it('parses the group list a dws read prints, and keeps the stored names when the
   await expect(refreshGroupNames(listing('not json'))).resolves.toBe(stored)
 })
 
-it('searches the operator\'s directory with dws and keeps every ID one result carries', async () => {
+/** A directory reader whose answers depend on which dws command asked, recording every call. */
+function directory(calls: string[][], answers: { search?: string; get?: string | (() => string) }) {
+  const commands: { run: (program: string, args: string[]) => Promise<string>; withSignal?: () => unknown } = {
+    run: async (_program: string, args: string[]) => {
+      calls.push(args)
+      if (args[1] === 'search') return answers.search ?? '{"result":[]}'
+      return typeof answers.get === 'function' ? answers.get() : answers.get ?? '{"result":[]}'
+    } }
+  commands.withSignal = () => commands
+  return { commands: commands as never, config: <C,>() => DingtalkConfigSchema.parse({}) as C }
+}
+const SEARCHED = JSON.stringify({ result: [
+  { userId: '11561', openDingTalkId: 'DXiP1', name: '陈凯', nick: '陈凯' },
+  // The directory reports someone by nickname alone; the open ID still names them, and no staff ID is looked up.
+  { userId: null, openDingTalkId: 'DXiP2', name: null, nick: '小李' },
+  // Someone neither ID names cannot be put on a list.
+  { userId: null, openDingTalkId: null, name: '无号' },
+  { userId: '231604', openDingTalkId: 'DXiP3', name: '陈凯' },
+], success: true })
+const record = (staffId: string, dept: string) => ({ orgEmployeeModel: { jobNumber: staffId, orgUserId: staffId,
+  depts: [{ deptName: dept, deptPathName: `新浪集团-微博-微博研发中心-${dept}` }] } })
+
+it('reads the departments of everyone a search found in one lookup, and files them under the staff ID each names', async () => {
   const calls: string[][] = []
-  const search = (output: string) => {
-    // The signal a caller bounds the search with comes back as the same runner, so the recorded call is the real one.
-    const commands: { run: (program: string, args: string[]) => Promise<string>; withSignal?: () => unknown } = {
-      run: async (_program: string, args: string[]) => { calls.push(args); return output } }
-    commands.withSignal = () => commands
-    return { commands: commands as never, config: <C,>() => DingtalkConfigSchema.parse({}) as C }
-  }
-  const page = JSON.stringify({ result: [
-    { userId: '11561', openDingTalkId: 'DXiP1', name: '陈凯', nick: '陈凯' },
-    // The directory reports someone by nickname alone; the open ID still names them.
-    { userId: null, openDingTalkId: 'DXiP2', name: null, nick: '小李' },
-    // Someone neither ID names cannot be put on a list.
-    { userId: null, openDingTalkId: null, name: '无号' },
-    // A department is reported by other queries, so it is read when this one carries it and left out when it does not.
-    { userId: '231604', openDingTalkId: 'DXiP3', name: '陈凯', orgName: '运营研发部' },
-  ], success: true })
-  await expect(searchContacts(search(page), '陈')).resolves.toEqual([
-    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
+  // Two people of one name, and the answer comes back in the order it likes: a record belongs to the ID it names.
+  const people = directory(calls, { search: SEARCHED, get: JSON.stringify({ result: [record('231604', '信息安全部'),
+    record('11561', '运营研发部')] }) })
+  await expect(searchContacts(people, '陈')).resolves.toEqual([
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], dept: '运营研发部',
+      deptPath: '新浪集团-微博-微博研发中心-运营研发部' },
     { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
-    { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'], dept: '运营研发部' }])
-  expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json']])
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'], dept: '信息安全部',
+      deptPath: '新浪集团-微博-微博研发中心-信息安全部' }])
+  // One call for both people, not one per person, and only the IDs the directory could be asked about.
+  expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json'],
+    ['contact', 'user', 'get', '--ids', '11561,231604', '-f', 'json']])
+})
+
+it('leaves a person without a department when the lookup does not name them, and keeps them listed', async () => {
+  const calls: string[][] = []
+  // The directory holds only one of the two staff IDs, and says nothing about the other: no department, no error.
+  const people = directory(calls, { search: SEARCHED, get: JSON.stringify({ result: [record('11561', '运营研发部')] }) })
+  await expect(searchContacts(people, '陈')).resolves.toEqual([
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], dept: '运营研发部',
+      deptPath: '新浪集团-微博-微博研发中心-运营研发部' },
+    { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'] }])
+})
+
+it('answers the search alone when the department lookup fails or runs past its deadline', async () => {
+  for (const get of [() => { throw new Error('dws exited with code 1') },
+    // A lookup stopped by the search's own deadline lands here as well.
+    () => { throw new Error('dws was stopped by SIGTERM') }]) {
+    const people = directory([], { search: SEARCHED, get })
+    await expect(searchContacts(people, '陈')).resolves.toEqual([
+      { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
+      { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
+      { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'] }])
+  }
   // A source that does not read through dws has no directory to ask, and says so rather than waiting on a command.
   const off = { commands: { run: async () => { throw new Error('must not run') } } as never,
     config: <C,>() => DingtalkConfigSchema.parse({ dwsEnabled: false }) as C }
   await expect(searchContacts(off, '陈')).rejects.toThrow('does not read through dws')
-  await expect(searchContacts(search('not json'), '陈')).rejects.toThrow()
+  await expect(searchContacts(directory([], { search: 'not json' }), '陈')).rejects.toThrow()
 })
 
 it('names the robots its own reads recorded, so a bot is listable before any of its messages becomes a Trigger', () => {
@@ -331,6 +367,8 @@ it('tells the forms a member ID arrives in apart, and saves the plainest one the
     shown: '…iUJ5s' })
   // A long open ID is written by its tail, and a department the directory named is shown beside it.
   const open = 'DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt'
-  expect(describePerson(known([open], { dept: '运营研发部' }))).toMatchObject({ shown: '…YLhmt',
-    facts: [{ kind: 'dept', value: '运营研发部' }] })
+  // The short department name is what the row writes; the organization path waits in the tooltip.
+  expect(describePerson(known([open], { dept: '运营研发部', deptPath: '新浪集团-微博-运营研发部' })))
+    .toMatchObject({ shown: '…YLhmt', facts: [{ kind: 'dept', value: '运营研发部',
+      hint: '新浪集团-微博-运营研发部' }] })
 })
