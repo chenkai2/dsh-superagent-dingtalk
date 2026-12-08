@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { localeOf, slotsOf, uiWorkspaceOf } from '../app/host-api.ts'
 import { openKnownSession, SessionNavigationError } from '../navigation.ts'
 import { App } from './app.tsx'
 import { DingtalkPage } from './dingtalk-settings.tsx'
@@ -38,7 +39,7 @@ function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
     pending.current?.abort()
     const request = new AbortController(); pending.current = request
     try {
-      await openKnownSession(ctx.sessions, id as SessionId, target => { ctx.uiWorkspace.openSession(target) }, request.signal)
+      await openKnownSession(ctx.sessions, id as SessionId, target => { uiWorkspaceOf(ctx).openSession(target) }, request.signal)
     } catch (error) {
       if (error instanceof SessionNavigationError) throw new Error(t(error.code === 'not-ready' ? 'sessionListNotReady' : 'sessionNotListed'))
       throw error
@@ -57,15 +58,15 @@ function DingtalkSection({ t }: { t: T }) {
 export const inject = ['slots', 'locale', 'sessions', 'uiWorkspace']
 /** Registers the panel, sidebar icon, and Plugin Manager config view; `configForms` is optional (without it, machine settings are read-only). */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-superagent: dictionaries')
-  const t = ctx.locale.bind(NS)
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject: () => ({}) },
+  ctx.effect(() => localeOf(ctx).register(NS, { zh, en }), 'dsh-superagent: dictionaries')
+  const t = localeOf(ctx).bind(NS)
+  slotsOf(ctx).inject('main', () => slotsOf(ctx).register({ name: 'main', key: PANEL_ID, locale: NS, inject: () => ({}) },
     (props: { t: T }) => <Mounted ctx={ctx} t={props.t} />))
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 10, label: () => t('panel'), locale: NS }, HammerIcon))
-  ctx.slots.inject('plugins.row.config', () => ctx.slots.register({ name: 'plugins.row.config', key: `${ENTRY}#${ENTRY}`, locale: NS },
+  slotsOf(ctx).inject('sidebar.panellist', () => slotsOf(ctx).register({ name: 'sidebar.panellist', id: PANEL_ID, order: 10, label: () => t('panel'), locale: NS }, HammerIcon))
+  slotsOf(ctx).inject('plugins.row.config', () => slotsOf(ctx).register({ name: 'plugins.row.config', key: `${ENTRY}#${ENTRY}`, locale: NS },
     (props: PluginConfigViewProps & { t: T }) => <PluginConfig t={props.t} view={props.view} form={props.form} />))
   // 钉钉独立设置页：DSH 设置里的一节，不依赖管理面板也能配置。
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
+  slotsOf(ctx).inject('settings.section', () => slotsOf(ctx).register({
     name: 'settings.section', id: 'dingtalk', order: 30, locale: NS,
     label: () => t('dingtalkSectionLabel'),
   }, () => <DingtalkSection t={t} />))

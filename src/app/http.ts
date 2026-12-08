@@ -37,6 +37,7 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { loggerOf, webServerOf } from './host-api.ts'
 
 export interface HttpHost {
   readonly store: Store
@@ -291,7 +292,7 @@ const learnedAliases = (store: Pick<Store, 'get'>): LearnedAliases => ({
   entries: () => new Map(Object.entries(readLearnedProjects(store.get(KV.projects.learned)).resolved)),
 })
 export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
-  if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
+  if (webServerOf(ctx).host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
   // The index is created here because startup registers these routes before it waits for anything, which is also where a
   // background scan can start without adding to that wait. A partial host without a state directory gets no index.
   const projects = runtime.machine?.stateDir ? new ProjectIndex({
@@ -300,13 +301,13 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
     // The database is the authority for learned aliases; this reads it on every scan and resolution rebuild, so a correction
     // is in effect at once and a hand-edited file cannot drift from it.
     learned: learnedAliases(runtime.store),
-    logger: message => ctx.logger.warn('dsh-superagent: %s', message),
+    logger: message => loggerOf(ctx).warn('dsh-superagent: %s', message),
   }) : undefined
   if (projects) { installProjectIndex(ctx, projects); projects.start() }
   const table = routes(runtime, projects)
   const disposers = [
     () => projects?.stop(),
-    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
+    webServerOf(ctx).register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
       try {
