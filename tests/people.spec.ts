@@ -127,6 +127,31 @@ it('adds a recorded bot and the directory\'s people after the senders, one line 
   store.close()
 })
 
+it('reads the department of the senders it shows, not only of the people a search found', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '齐圣福' }))
+  let asked: KnownPerson[] = []
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => {
+    asked = [...list]
+    return list.map(person => ({ ...person, dept: '运营研发部', deptPath: '新浪集团-微博-运营研发部' }))
+  } }
+  // No name was typed, so nothing was searched; the sender is still enriched, because the list shows them.
+  const { items } = await view(store, people, '')
+  expect(items).toEqual([candidate({ id: OPEN, name: '齐圣福', shown: '…YLhmt',
+    facts: [{ kind: 'dept', value: '运营研发部', hint: '新浪集团-微博-运营研发部' }] })])
+  expect(asked.map(person => person.ids)).toEqual([[OPEN]])
+  store.close()
+})
+
+it('lists a person with no facts when no Source can say anything more about them', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '齐圣福' }))
+  // A Source that cannot read the directory answers with the people it was given, and the list stays usable.
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => [...list] }
+  expect((await view(store, people, '')).items).toEqual([candidate({ id: OPEN, name: '齐圣福', shown: '…YLhmt' })])
+  store.close()
+})
+
 it('keeps a bots list to bots: no person of a recent message, no directory, and the robots it recorded', async () => {
   const store = new Store(join(directory, 'orchestrator.sqlite'))
   store.triggers.save(sender('u1', { name: '陈凯' }))

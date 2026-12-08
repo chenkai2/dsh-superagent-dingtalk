@@ -36,7 +36,11 @@ export interface PersonCandidate {
  * answer.
  */
 export interface PeoplePick { source: string; label: Localized; only?: 'person' | 'bot' }
-/** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
+/**
+ * `auto` marks a rows column whose value comes from the person the first column names, such as a display name: the
+ * panel writes it read-only once a candidate is chosen, and leaves it editable, with this prompt, while nothing is
+ * resolved. `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section.
+ */
 interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
 /**
  * Configuration field specification; `rows` edits a list of records keyed by its first column, `choose` picks from
@@ -48,7 +52,7 @@ export type FieldSpec =
   | FieldBase & { type: 'number'; min: number; max: number }
   | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized }
   | FieldBase & { type: 'fact'; settings?: 'deployment' }
-  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized; empty?: Localized; people?: PeoplePick } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
+  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized; empty?: Localized; people?: PeoplePick; auto?: Localized } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
 
 export interface VariableSpec { key: string; description: Localized }
 export interface EnvironmentInput<C> { deployment: Deployment; config: C; trigger?: Trigger }
@@ -171,6 +175,15 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
      * @returns The people the directory names, `source` being this kind's ID.
      */
     search?(host: SourceHost, query: string, signal: AbortSignal): Promise<KnownPerson[]>
+    /**
+     * Reads what only the platform can say about people the exchange already named, such as their department, asking
+     * it of the whole list rather than of one person at a time.
+     * @param host The Source host, whose `context` gives this kind's commands and configuration.
+     * @param people The people a list is about to show, in its order.
+     * @param signal Stops the reads with the list's own deadline; a kind that cannot answer returns them unchanged.
+     * @returns The same people in the same order, each with whatever it could add.
+     */
+    enrich?(host: SourceHost, people: readonly KnownPerson[], signal: AbortSignal): Promise<KnownPerson[]>
     /**
      * Names one person for a list, and chooses the form a save writes: the one a later message is most likely to match.
      * @param person Every ID the Source reported for them, merged, with the name and department it showed.

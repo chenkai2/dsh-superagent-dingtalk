@@ -7,7 +7,7 @@ import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
 import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
-import { describePerson, idForm, knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
+import { describePerson, enrichPeople, idForm, knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
 import { streamInput } from '../src/sources/dingtalk-stream.ts'
 import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
   from '../src/sources/dingtalk-trigger.ts'
@@ -280,16 +280,14 @@ it('parses the group list a dws read prints, and keeps the stored names when the
   await expect(refreshGroupNames(listing('not json'))).resolves.toBe(stored)
 })
 
-/** A directory reader whose answers depend on which dws command asked, recording every call. */
-function directory(calls: string[][], answers: { search?: string; get?: string | (() => string) }) {
+/** A directory reader whose answer depends on the command asked, recording every call and keeping what a kind caches. */
+function reader(calls: string[][], answer: (args: string[]) => string, cache: Record<string, string> = {}) {
   const commands: { run: (program: string, args: string[]) => Promise<string>; withSignal?: () => unknown } = {
-    run: async (_program: string, args: string[]) => {
-      calls.push(args)
-      if (args[1] === 'search') return answers.search ?? '{"result":[]}'
-      return typeof answers.get === 'function' ? answers.get() : answers.get ?? '{"result":[]}'
-    } }
+    run: async (_program: string, args: string[]) => { calls.push(args); return answer(args) } }
   commands.withSignal = () => commands
-  return { commands: commands as never, config: <C,>() => DingtalkConfigSchema.parse({}) as C }
+  return { commands: commands as never, config: <C,>() => DingtalkConfigSchema.parse({}) as C,
+    state: { get: () => cache, set: (_key: unknown, value: Record<string, string>) => { Object.assign(cache, value) },
+      keys: () => [] } as never }
 }
 const SEARCHED = JSON.stringify({ result: [
   { userId: '11561', openDingTalkId: 'DXiP1', name: '陈凯', nick: '陈凯' },
@@ -301,49 +299,78 @@ const SEARCHED = JSON.stringify({ result: [
 ], success: true })
 const record = (staffId: string, dept: string) => ({ orgEmployeeModel: { jobNumber: staffId, orgUserId: staffId,
   depts: [{ deptName: dept, deptPathName: `新浪集团-微博-微博研发中心-${dept}` }] } })
+const deptOf = (dept: string) => ({ dept, deptPath: `新浪集团-微博-微博研发中心-${dept}` })
+const asking = (args: string[]) => args[1] === 'search' && args[2] === '--query'
+/** The staff IDs a `contact user get --ids` call asked about. */
+const askedFor = (args: string[]) => (args[4] ?? '').split(',').filter(Boolean)
 
-it('reads the departments of everyone a search found in one lookup, and files them under the staff ID each names', async () => {
+it('searches the operator\'s directory with dws and keeps every ID one result carries', async () => {
   const calls: string[][] = []
-  // Two people of one name, and the answer comes back in the order it likes: a record belongs to the ID it names.
-  const people = directory(calls, { search: SEARCHED, get: JSON.stringify({ result: [record('231604', '信息安全部'),
-    record('11561', '运营研发部')] }) })
-  await expect(searchContacts(people, '陈')).resolves.toEqual([
-    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], dept: '运营研发部',
-      deptPath: '新浪集团-微博-微博研发中心-运营研发部' },
-    { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
-    { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'], dept: '信息安全部',
-      deptPath: '新浪集团-微博-微博研发中心-信息安全部' }])
-  // One call for both people, not one per person, and only the IDs the directory could be asked about.
-  expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json'],
-    ['contact', 'user', 'get', '--ids', '11561,231604', '-f', 'json']])
-})
-
-it('leaves a person without a department when the lookup does not name them, and keeps them listed', async () => {
-  const calls: string[][] = []
-  // The directory holds only one of the two staff IDs, and says nothing about the other: no department, no error.
-  const people = directory(calls, { search: SEARCHED, get: JSON.stringify({ result: [record('11561', '运营研发部')] }) })
-  await expect(searchContacts(people, '陈')).resolves.toEqual([
-    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], dept: '运营研发部',
-      deptPath: '新浪集团-微博-微博研发中心-运营研发部' },
+  await expect(searchContacts(reader(calls, () => SEARCHED), '陈')).resolves.toEqual([
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
     { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
     { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'] }])
-})
-
-it('answers the search alone when the department lookup fails or runs past its deadline', async () => {
-  for (const get of [() => { throw new Error('dws exited with code 1') },
-    // A lookup stopped by the search's own deadline lands here as well.
-    () => { throw new Error('dws was stopped by SIGTERM') }]) {
-    const people = directory([], { search: SEARCHED, get })
-    await expect(searchContacts(people, '陈')).resolves.toEqual([
-      { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
-      { source: 'dingtalk', name: '小李', ids: ['DXiP2'] },
-      { source: 'dingtalk', name: '陈凯', ids: ['DXiP3', '231604'] }])
-  }
+  expect(calls).toEqual([['contact', 'search', '--query', '陈', '-f', 'json']])
   // A source that does not read through dws has no directory to ask, and says so rather than waiting on a command.
   const off = { commands: { run: async () => { throw new Error('must not run') } } as never,
     config: <C,>() => DingtalkConfigSchema.parse({ dwsEnabled: false }) as C }
   await expect(searchContacts(off, '陈')).rejects.toThrow('does not read through dws')
-  await expect(searchContacts(directory([], { search: 'not json' }), '陈')).rejects.toThrow()
+  await expect(searchContacts(reader([], () => 'not json'), '陈')).rejects.toThrow()
+})
+
+it('reads the department of everyone a list holds, from one lookup filed under the staff ID each record names', async () => {
+  const calls: string[][] = []
+  // The people a message named: an open ID each, and only one of them already carries the staff ID behind it.
+  const people = [{ source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
+    { source: 'dingtalk', name: '齐圣福', ids: ['DXiP4'] }]
+  // What one request resolves outlives it, so both requests of this test share the Source's state.
+  const cache: Record<string, string> = {}
+  const directory = reader(calls, args => asking(args)
+    // The name the second sender carried finds the staff ID behind their open ID.
+    ? JSON.stringify({ result: [{ openDingTalkId: 'DXiP4', userId: '231604', name: '齐圣福' }] })
+    // A lookup answers only for the IDs it was asked about, and in the order it likes.
+    : JSON.stringify({ result: askedFor(args).reverse().map(id => record(id, id === '11561' ? '运营研发部' : '信息安全部')) }),
+  cache)
+  // The department of the sender who is already named, and the staff ID of the one who is not, in one round.
+  await expect(enrichPeople(directory, people)).resolves.toEqual([
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], ...deptOf('运营研发部') },
+    { source: 'dingtalk', name: '齐圣福', ids: ['DXiP4', '231604'] }])
+  expect(calls.map(args => args.join(' ')).sort()).toEqual(['contact search --query 齐圣福 -f json',
+    'contact user get --ids 11561 -f json'])
+  // The next request asks for its department instead of its name again.
+  const second = reader([], args => asking(args) ? '{"result":[]}'
+    : JSON.stringify({ result: [record('231604', '信息安全部')] }), cache)
+  expect((await enrichPeople(second, people))[1]).toEqual({ source: 'dingtalk', name: '齐圣福', ids: ['DXiP4', '231604'],
+    ...deptOf('信息安全部') })
+})
+
+it('leaves a person without a department when no record names them, and keeps everyone listed', async () => {
+  const calls: string[][] = []
+  const people = [{ source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] },
+    { source: 'dingtalk', name: '齐圣福', ids: ['DXiP4', '231604'] }]
+  // The directory holds one of the two staff IDs and says nothing about the other: no department, no error.
+  const directory = reader(calls, args => asking(args) ? '{"result":[]}'
+    : JSON.stringify({ result: [record('11561', '运营研发部')] }))
+  await expect(enrichPeople(directory, people)).resolves.toEqual([
+    { source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'], ...deptOf('运营研发部') },
+    { source: 'dingtalk', name: '齐圣福', ids: ['DXiP4', '231604'] }])
+})
+
+it('answers with the people unchanged when the directory cannot be asked, and looks up no more names than it may', async () => {
+  const people = [{ source: 'dingtalk', name: '陈凯', ids: ['DXiP1', '11561'] }]
+  for (const failure of ['search', 'record', 'deadline']) {
+    const broken = reader([], args => {
+      if (failure === 'deadline' || (failure === 'search' && asking(args)) || (failure === 'record' && !asking(args)))
+        throw new Error(failure === 'deadline' ? 'dws was stopped by SIGTERM' : 'dws exited with code 1')
+      return '{"result":[]}'
+    })
+    await expect(enrichPeople(broken, people)).resolves.toEqual(people)
+  }
+  // A list of strangers costs at most the one lookup a request can afford, however many people it shows.
+  const calls: string[][] = []
+  const many = Array.from({ length: 9 }, (_, index) => ({ source: 'dingtalk', name: `人${index}`, ids: [`DXiP${index}`] }))
+  await enrichPeople(reader(calls, () => '{"result":[]}'), many)
+  expect(calls.filter(args => asking(args))).toHaveLength(1)
 })
 
 it('names the robots its own reads recorded, so a bot is listable before any of its messages becomes a Trigger', () => {

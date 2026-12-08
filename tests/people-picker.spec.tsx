@@ -17,7 +17,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const FIELD: FieldSpec = { key: 'allowed', type: 'rows', label: { zh: '能发起工作的钉钉用户', en: 'DingTalk users' }, columns: [
   { key: 'id', type: 'text', label: { zh: 'staffId / openDingTalkId', en: 'staffId / openDingTalkId' }, pattern: '[^\\s]+',
     people: { source: 'dingtalk', only: 'person', label: { zh: '选择候选，或直接填 id', en: 'Pick a candidate, or type an id' } } },
-  { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] }
+  { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true,
+    auto: { zh: '可选：给这一行起个名字', en: 'Optional: a name for this row' } }] }
 /** The ciphertext form Stream reports, and the open ID a history read or the directory reports. */
 const SEALED = '$:LWCP_v1:$DTfPimNSWhwVJ9fvWaJrnXzcv8PiUJ5s'
 const OPEN = 'DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt'
@@ -59,6 +60,8 @@ async function mount(row: Row = { id: '', name: '' }) {
 }
 const flush = async (ms = 0) => { await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) }) }
 const idField = () => document.querySelector<HTMLInputElement>('.dt-people input')!
+/** The fields of the row: the ID always, and the name only while nothing resolves. */
+const rowFields = () => [...document.querySelectorAll<HTMLInputElement>('.dt-rows-item input')]
 const candidates = () => [...document.querySelectorAll<HTMLElement>('.dt-people-choice')].map(button => button.textContent)
 
 it('lists the candidates a Source already knows when the ID field is focused, and fills the row with the one clicked', async () => {
@@ -73,7 +76,7 @@ it('lists the candidates a Source already knows when the ID field is focused, an
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
   await flush()
   expect(idField().value).toBe('11561')
-  expect(rows[0]).toEqual({ id: '11561', name: '' })
+  expect(rows[0]).toEqual({ id: '11561', name: '陈凯' })
   // Choosing closes the list, so the row shows what it now holds.
   expect(candidates()).toEqual([])
 })
@@ -151,4 +154,37 @@ it('warns in the row when the ID it holds is only the encrypted form', async () 
   await act(async () => { idField().focus() })
   await flush(400)
   expect(candidates()).toEqual(['陈凯 · 密文 …iUJ5s'])
+})
+
+it('stops asking for the name of a person it can name, and still lets an unknown ID be labelled by hand', async () => {
+  host(() => answer([candidate({ id: '11561', name: '陈凯', form: 'staffId', shown: '11561' })]))
+  await mount()
+  await act(async () => { idField().focus() })
+  await flush()
+  await act(async () => { document.querySelectorAll<HTMLButtonElement>('.dt-people-choice')[0]!.click() })
+  await flush()
+  // Both cells of the row are filled from the choice, and the name is no longer a field to type in.
+  expect(rows[0]).toEqual({ id: '11561', name: '陈凯' })
+  expect(rowFields()).toHaveLength(1)
+  expect(document.querySelector('.dt-rows-item .dt-row-label')?.textContent).toBe('陈凯 · 员工ID 11561')
+  // An ID nobody resolves keeps a field for a label of one's own, which is all a row of a bare ID would have.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(idField(), 'hand-typed-id')
+    idField().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(rowFields()).toHaveLength(2)
+  const name = document.querySelectorAll<HTMLInputElement>('.dt-rows-item input')[1]!
+  // The field asks for the label only, so nobody mistakes it for a required name.
+  expect(name.getAttribute('placeholder')).toBe('可选：给这一行起个名字')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, '某台机器人')
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(rows[0]).toEqual({ id: 'hand-typed-id', name: '某台机器人' })
+  // Clearing the ID clears the name with it: a name without a person would label nothing.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(idField(), '')
+    idField().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(rows[0]).toEqual({ id: '', name: '' })
 })

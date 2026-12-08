@@ -45,6 +45,11 @@ export const KV = {
   // Bots seen posting in a Source's scopes, keyed by the ID a policy entry needs; a person never types that ID.
   bots: family<Record<string, string>, [source: string]>('source-bots:'),
   /**
+   * People a Source resolved, keyed by the ID they were resolved from: the staff ID behind an open ID that only a
+   * directory search can name. Cached because that search costs seconds and the answer never changes.
+   */
+  people: family<Record<string, string>, [source: string]>('source-people:'),
+  /**
    * GitHub Source: notification cursor and pending retries; per-Issue/PR read cursor shared by notification and polled reads;
    * per-stream cursor, start times by kind, and ETag; default-branch CI state; and per-PR CI fingerprint and revision (`revision`
    * counts reported CI changes so each produces a distinct Trigger ID).

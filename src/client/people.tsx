@@ -26,7 +26,8 @@ const encrypted = (id: string): boolean => id.startsWith('$:')
  */
 export function PeopleCell({ label, source, only, prompt, value, onChange }: {
   label: string; source: string; only?: 'person' | 'bot' | undefined; prompt: string; value: string;
-  onChange: (next: string) => void
+  /** Receives the ID typed or chosen, and the candidate itself when one was chosen, so the row can follow the person. */
+  onChange: (next: string, candidate?: PersonCandidate) => void
 }) {
   const { t, call } = usePanel()
   const [open, setOpen] = useState(false)
@@ -56,7 +57,7 @@ export function PeopleCell({ label, source, only, prompt, value, onChange }: {
     })() }, query ? SEARCH_DEBOUNCE_MS : 0)
     return () => { active = false; clearTimeout(timer) }
   }, [open, query, source, only, call])
-  const choose = (id: string) => { onChange(id); setOpen(false) }
+  const choose = (item: PersonCandidate) => { onChange(item.id, item); setOpen(false) }
   return <div className="dt-people">
     <Input className="dt-people-input dt-mono" aria-label={label} placeholder={prompt} value={value} spellCheck={false}
       autoComplete="off" role="combobox" aria-expanded={open} aria-controls={listId}
@@ -71,8 +72,8 @@ export function PeopleCell({ label, source, only, prompt, value, onChange }: {
         <button type="button" className="dt-people-choice" aria-current={item.id === value ? 'true' : undefined}
           title={[item.id, ...item.facts.flatMap(fact => fact.hint ? [fact.hint] : [])].join(t('peopleSeparator'))}
           // Keeping focus in the field means the candidate is still there to click when the press completes.
-          onMouseDown={event => event.preventDefault()} onClick={() => choose(item.id)}>
-          {describe(t, item)}
+          onMouseDown={event => event.preventDefault()} onClick={() => choose(item)}>
+          {personLabel(t, item)}
         </button>
       </li>)}
       {items.length === 0 && search !== 'loading' && <li className="dt-people-note">{t('peopleEmpty')}</li>}
@@ -83,13 +84,15 @@ export function PeopleCell({ label, source, only, prompt, value, onChange }: {
 }
 
 /**
- * One candidate as a list writes it: the name, then what the ID is rather than the bare ID, then whatever tells this
+ * One candidate as the panel writes it: the name, then what the ID is rather than the bare ID, then whatever tells this
  * person from a same-named one — `陈凯 · 钉钉ID …YLhmt · 员工ID 11561`.
  * @param t The panel's translator.
  * @param item The candidate to write.
+ * @param facts Whether to add the facts beside it; a cell that already shows the ID writes the name alone.
  * @returns The parts joined by the list's separator.
  */
-function describe(t: T, item: PersonCandidate): string {
+export function personLabel(t: T, item: PersonCandidate, facts = true): string {
   return [item.name, `${t(`personForm.${item.form}`)} ${item.shown}`,
-    ...item.facts.map(fact => `${t(`personFact.${fact.kind}`)} ${fact.value}`)].filter(Boolean).join(t('peopleSeparator'))
+    ...facts ? item.facts.map(fact => `${t(`personFact.${fact.kind}`)} ${fact.value}`) : []].filter(Boolean)
+    .join(t('peopleSeparator'))
 }

@@ -41,49 +41,80 @@ export async function peopleView(input: { store: Pick<Store, 'read'>; sources: S
     for (const instance of running) for (const person of people(instance.kind)?.known?.(input.host) ?? [])
       reported.push({ person, recent: false, searched: false })
   }
+  // One deadline covers everything a list asks the Sources, so a slow platform costs the answer its waiting time once.
+  const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
   const query = input.query.trim()
   const searchers = input.kind === 'bot' ? [] : running.flatMap(instance => {
     const search = people(instance.kind)?.search
     return search ? [(typed: string, signal: AbortSignal) => search(input.host, typed, signal)] : []
   })
-  // Nothing was asked of a directory, so the answer says nothing about one.
-  if (!query || !searchers.length) return { items: named(input.sources, reported) }
-  // One deadline covers every directory, so a slow one costs the answer its waiting time once rather than once per Source.
-  const signal = AbortSignal.timeout(PEOPLE_SEARCH_MS)
-  const answers = await Promise.allSettled(searchers.map(search => search(query, signal)))
+  const answers = query && searchers.length ? await Promise.allSettled(searchers.map(search => search(query, signal))) : []
   for (const answer of answers) {
     if (answer.status !== 'fulfilled') continue
     for (const person of answer.value) reported.push({ person, recent: false, searched: true })
   }
-  return { items: named(input.sources, reported),
-    contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' : 'unavailable' }
+  const chosen = kept(group(reported))
+  const shown = await enriched(input.sources, input.host, chosen, signal)
+  return { items: named(input.sources, shown),
+    // Nothing was asked of a directory, so the answer says nothing about one.
+    ...answers.length ? { contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' as const
+      : 'unavailable' as const } : {} }
 }
 
 /**
- * Merges the reports into one line per person and names each through its Source, which chooses the ID to save.
- *
- * Two reports are the same person when any ID they carry is the same, because a message reports the ID it addresses
- * with and the staff ID behind it together: the encrypted form of one person and their open ID therefore become one
- * line instead of two. The senders are capped so a busy Source fills a dropdown, while a person only a directory or a
- * record names is kept on top of that budget, since those are few and were asked for by name.
- * @param sources The Source registry, which describes each person in the vocabulary of their own kind.
- * @param reported Every report, in the order a list should consider them.
- * @returns One candidate per person, in that order.
+ * The people a list shows: the senders up to its budget, plus every person a directory or a record named, since those
+ * are few and were asked for by name.
+ * @param groups The people the reports were merged into, in the order they were first heard from.
+ * @returns The people to show, in that order.
  */
-function named(sources: SourceRegistry, reported: readonly Reported[]): PersonCandidate[] {
-  const groups = group(reported)
-  const items: PersonCandidate[] = []
+function kept(groups: readonly Reported[]): KnownPerson[] {
+  const people: KnownPerson[] = []
   let senders = 0
   for (const { person, recent, searched } of groups) {
     // A person a search asked for is listed even past the senders' budget, or typing a name would find nobody.
     if (recent && !searched && senders >= RECENT_PEOPLE) continue
     if (recent) senders += 1
+    people.push(person)
+  }
+  return people
+}
+
+/**
+ * Asks each Source what only it can say about the people it named, such as which department they are in. One call per
+ * Source, however many people share it, and only for the people the list shows.
+ * @param sources The Source registry, which owns each kind's enrichment.
+ * @param host The Source host, whose `context` gives a kind its commands.
+ * @param people The people the list shows, in its order.
+ * @param signal The list's deadline, which a Source stops its reads with.
+ * @returns The same people in the same order, with whatever each Source could add.
+ */
+async function enriched(sources: SourceRegistry, host: SourceHost, people: readonly KnownPerson[],
+  signal: AbortSignal): Promise<KnownPerson[]> {
+  const bySource = new Map<string, number[]>()
+  people.forEach((person, index) => { bySource.set(person.source, [...bySource.get(person.source) ?? [], index]) })
+  const updated = new Map<number, KnownPerson>()
+  for (const [source, indices] of bySource) {
+    const enrich = sources.kind(source)?.people?.enrich
+    if (!enrich) continue
+    const answer = await enrich(host, indices.map(index => people[index]!), signal)
+    indices.forEach((index, position) => { const person = answer[position]; if (person) updated.set(index, person) })
+  }
+  return people.map((person, index) => updated.get(index) ?? person)
+}
+
+/**
+ * Names the people a list shows through their own Source, which chooses the ID to save.
+ * @param sources The Source registry, which describes each person in the vocabulary of their kind.
+ * @param people The people the list shows, in its order.
+ * @returns One candidate per person, in that order; a person a Source cannot name is one a list cannot save.
+ */
+function named(sources: SourceRegistry, people: readonly KnownPerson[]): PersonCandidate[] {
+  return people.flatMap(person => {
     // A kind that names nobody itself still has senders, so the list shows their ID as what it is.
     const candidate = (sources.kind(person.source)?.people?.describe ?? unnamed)(person)
     // A person with no ID cannot be saved on a list, whatever a Source's report claimed.
-    if (candidate.id) items.push(candidate)
-  }
-  return items
+    return candidate.id ? [candidate] : []
+  })
 }
 
 /**
