@@ -3,6 +3,24 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.45 — 2026-12-08
+
+### Fixed
+
+- **面板「无法加载模型建议」**：DSH 升级把模型目录 API 从 `sessionController.modelCatalog()` 改成
+  `modelController.catalog()`，旧调用直接抛错。现在按名字探测两个接口（`context.get`），新接口优先、
+  旧接口退回，两者都没有时才报一条可读原因。
+- **宿主接口散落各处**：13 个 DSH 服务、56 处调用收敛到 `src/app/host-api.ts`，并加了一条架构守卫
+  （`ctx.tools` 之类再出现在别的文件里，测试会红）。下次 DSH 改名只需改这一处。
+
+### Added
+
+- **钉钉两处的 ID 输入改成可挑选**：「能发起工作的用户」「哪些机器人算候选」不再要人手抄 staffId；
+  候选项显示 `姓名 · ID 形态 + 尾部`，同一个人的密文与明文 id 会合成一条。
+- **只在同名冲突时才查部门**：候选项默认即时（零 `dws` 调用）；出现两个同名的人时，才对这组人做一次
+  批量 `user get` 补部门/工号，用于区分。第二次命中缓存。
+- 从候选选出的人，姓名自动带出并只读显示；解析不到的手填 id 仍可起一个显示名（`name` 本就可选）。
+
 ## 0.0.44 — 2026-12-02
 
 ### Added
