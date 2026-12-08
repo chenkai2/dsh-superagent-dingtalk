@@ -26,11 +26,8 @@ export interface AgentPresets {
 }
 /** DSH's Session projections, which recorded the selected preset before `agentPresets.presetForSession` existed. */
 export interface SessionProjections { stateOf?(session: Agent['session'], key: string): unknown }
-/** The host fields the version adapters read, each optional because a release may expose one surface, both, or neither. */
-type VersionedHost = Context & {
-  modelController?: { catalog(): Promise<ModelCatalog> }
-  sessionController?: { modelCatalog?(): Promise<ModelCatalog> }
-}
+/** A DSH service this plugin does not inject, read by name: a property read of one throws without an `inject` entry. */
+type Looked = { get(name: string): unknown }
 
 /**
  * The catalog of models a person may pick from.
@@ -39,9 +36,13 @@ type VersionedHost = Context & {
  * @throws when this DSH release exposes no model catalog at all.
  */
 export async function modelCatalog(context: Context): Promise<ModelCatalog> {
-  const source = context as VersionedHost
-  if (typeof source.modelController?.catalog === 'function') return source.modelController.catalog()
-  if (typeof source.sessionController?.modelCatalog === 'function') return source.sessionController.modelCatalog()
+  // Neither service is in this plugin's `inject`, so both are read by name: a property read of an uninjected service
+  // throws "cannot get property <name> without inject", which is not a missing service at all.
+  const looked = context as unknown as Looked
+  const newer = looked.get('modelController') as { catalog?(): Promise<ModelCatalog> } | undefined
+  if (typeof newer?.catalog === 'function') return newer.catalog()
+  const older = looked.get('sessionController') as { modelCatalog?(): Promise<ModelCatalog> } | undefined
+  if (typeof older?.modelCatalog === 'function') return older.modelCatalog()
   throw new Error('this DSH release exposes no model catalog (neither modelController.catalog nor sessionController.modelCatalog)')
 }
 
