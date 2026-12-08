@@ -6,7 +6,7 @@ import { checkDingtalk } from './dingtalk-check.ts'
 import { refreshGroupNames } from './dingtalk-groups.ts'
 import { DingtalkConfigSchema, dwsOf, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
 import { runDingtalk } from './dingtalk-loops.ts'
-import { knownBots, searchContacts } from './dingtalk-people.ts'
+import { describePerson, knownBots, searchContacts } from './dingtalk-people.ts'
 import { dingtalkThreadContext } from './dingtalk-read.ts'
 import { sourceContext } from './host.ts'
 import type { Localized, SourceKind } from './kind.ts'
@@ -89,6 +89,7 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
   people: {
     known: host => knownBots(sourceContext(host, dingtalkKind)),
     search: (host, query, signal) => searchContacts(sourceContext(host, dingtalkKind), query, signal),
+    describe: describePerson,
   },
   threadContext: dingtalkThreadContext,
   find: query => ({ threads: [], terms: [...new Set(query.match(/cid\/[A-Za-z0-9+/=]+/g) ?? [])] }),

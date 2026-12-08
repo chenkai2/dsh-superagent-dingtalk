@@ -1,6 +1,8 @@
 /** Read-only Store queries for views, tools, and Source polling. */
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { Decision, Thread, Trigger } from '../core/index.ts'
+import { actorAliases } from '../policy.ts'
+import type { KnownPerson } from '../sources/kind.ts'
 import type { Dropped, Receipt, TimelinePlace } from './store.ts'
 
 export function storeReads(db: DatabaseSync) {
@@ -16,22 +18,25 @@ export function storeReads(db: DatabaseSync) {
     return result
   },
   /**
-   * Distinct senders of the newest Triggers, the one heard from most recently first, for a Policy list that offers names
-   * instead of asking for an ID: `id` is the Trigger's actor id, `name` the display name its Source recorded (an earlier
-   * name of the same sender when the newest message carries none), and `source` the kind the id is meaningful within.
-   * A sender appears once however many messages they sent. `source` and `kind` narrow the list to one Source and to the
-   * people or the bots it names, so a bots list can never be handed a person.
+   * The senders of the newest Triggers, most recently heard from first, one entry per message so a caller can tell
+   * which IDs one person was reported under: `ids` is the Trigger's actor ID followed by every alias its Source
+   * recorded, `name` the display name (empty when the message carried none), and `source` the kind. `source` and `kind`
+   * narrow the scan to one Source and to the people or the bots it names, so a bots list is never handed a person.
+   * Bounded because one person may hold many messages: a caller merges these into one entry per person.
    */
-  recentSenders: (limit = 20, source?: string, kind?: 'person' | 'bot'): { id: string; name: string; source: string }[] =>
-    db.prepare(`SELECT json_extract(value, '$.actor.source') AS source, json_extract(value, '$.actor.id') AS id,
-      MAX(CASE WHEN json_extract(value, '$.meta.senderName') <> '' THEN json_extract(value, '$.meta.senderName') END) AS name,
-      MAX(at) AS latest FROM trigger
-      WHERE json_extract(value, '$.actor.id') IS NOT NULL AND json_extract(value, '$.actor.id') <> ''
-        ${source ? "AND json_extract(value, '$.actor.source') = ?" : ''}
-        ${kind ? "AND json_extract(value, '$.human') = ?" : ''}
-      GROUP BY 1, 2 ORDER BY latest DESC LIMIT ?`)
+  recentSenders: (limit = 500, source?: string, kind?: 'person' | 'bot'): KnownPerson[] => {
+    const where = [`json_extract(value, '$.actor.id') IS NOT NULL`, `json_extract(value, '$.actor.id') <> ''`]
+    if (source) where.push(`json_extract(value, '$.actor.source') = ?`)
+    if (kind) where.push(`json_extract(value, '$.human') = ?`)
+    const rows = db.prepare(`SELECT value FROM trigger WHERE ${where.join(' AND ')} ORDER BY at DESC, rowid DESC LIMIT ?`)
       .all(...source ? [source] : [], ...kind ? [kind === 'person' ? 1 : 0] : [], limit)
-      .map(row => ({ id: String(row.id), name: typeof row.name === 'string' ? row.name : '', source: String(row.source) })),
+    return rows.map(row => {
+      const trigger = JSON.parse(String(row.value)) as Trigger
+      const name = trigger.meta.senderName
+      return { source: trigger.source, name: typeof name === 'string' ? name : '',
+        ids: [...new Set([trigger.actor.id, ...actorAliases(trigger.meta)])] }
+    })
+  },
   /**
    * Counts triggers arriving at or after `since` that passed source filtering and reached a decision,
    * and how many accept/reopen decisions those same arrivals produced.
