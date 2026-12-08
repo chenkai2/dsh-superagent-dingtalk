@@ -54,7 +54,9 @@ export async function peopleView(input: { store: Pick<Store, 'read'>; sources: S
     for (const person of answer.value) reported.push({ person, recent: false, searched: true })
   }
   const chosen = kept(group(reported))
-  const shown = await enriched(input.sources, input.host, chosen, signal)
+  // A search is a person asking the directory a question, so its answer carries departments; without one, a department
+  // is only worth a platform read where two candidates would otherwise be written the same way.
+  const shown = await enriched(input.sources, input.host, chosen, signal, Boolean(query && searchers.length))
   return { items: named(input.sources, shown),
     // Nothing was asked of a directory, so the answer says nothing about one.
     ...answers.length ? { contactSearch: answers.every(answer => answer.status === 'fulfilled') ? 'ok' as const
@@ -81,17 +83,24 @@ function kept(groups: readonly Reported[]): KnownPerson[] {
 
 /**
  * Asks each Source what only it can say about the people it named, such as which department they are in. One call per
- * Source, however many people share it, and only for the people the list shows.
+ * Source, however many people share it, and only for the people whose name cannot tell them apart — or for everyone,
+ * when the operator asked the directory a question by name. A list nobody could confuse costs no reads at all.
  * @param sources The Source registry, which owns each kind's enrichment.
  * @param host The Source host, whose `context` gives a kind its commands.
  * @param people The people the list shows, in its order.
  * @param signal The list's deadline, which a Source stops its reads with.
+ * @param everyone Whether to read for the whole list rather than for the names that collide.
  * @returns The same people in the same order, with whatever each Source could add.
  */
 async function enriched(sources: SourceRegistry, host: SourceHost, people: readonly KnownPerson[],
-  signal: AbortSignal): Promise<KnownPerson[]> {
+  signal: AbortSignal, everyone: boolean): Promise<KnownPerson[]> {
+  const wanted = everyone ? people.map((_, index) => index) : [...collided(people)]
+  if (!wanted.length) return [...people]
   const bySource = new Map<string, number[]>()
-  people.forEach((person, index) => { bySource.set(person.source, [...bySource.get(person.source) ?? [], index]) })
+  for (const index of wanted) {
+    const source = people[index]!.source
+    bySource.set(source, [...bySource.get(source) ?? [], index])
+  }
   const updated = new Map<number, KnownPerson>()
   for (const [source, indices] of bySource) {
     const enrich = sources.kind(source)?.people?.enrich
@@ -100,6 +109,23 @@ async function enriched(sources: SourceRegistry, host: SourceHost, people: reado
     indices.forEach((index, position) => { const person = answer[position]; if (person) updated.set(index, person) })
   }
   return people.map((person, index) => updated.get(index) ?? person)
+}
+
+/** A name as a list compares it: what the platform wrote, without the spaces around it or the case it chose. */
+const normalizedName = (name: string): string => name.trim().toLowerCase()
+/**
+ * The people a list writes the same way: two or more entries sharing a normalized name, which is the one case a
+ * department is what separates them. An empty name is never one of them, because a list writes it as nothing at all.
+ * @param people The people the list shows.
+ * @returns The indexes of every person whose name another one shares; empty when no two of them do.
+ */
+function collided(people: readonly KnownPerson[]): Set<number> {
+  const byName = new Map<string, number[]>()
+  people.forEach((person, index) => {
+    const name = normalizedName(person.name)
+    if (name) byName.set(name, [...byName.get(name) ?? [], index])
+  })
+  return new Set([...byName.values()].filter(indices => indices.length > 1).flat())
 }
 
 /**
