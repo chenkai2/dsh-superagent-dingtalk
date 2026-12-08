@@ -2,11 +2,11 @@
 import { cloneElement, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement,
   type ReactNode } from 'react'
 import type { ApiResponse } from '../app/api.ts'
-import type { FieldSpec, Localized } from '../sources/kind.ts'
+import type { FieldSpec, Localized, PersonCandidate } from '../sources/kind.ts'
 import { usePoll, type HistoryView, type Settings, type SettingsView, type SourceView } from './api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, SegmentedControl, Switch } from './controls.tsx'
 import { useDraft } from './draft.tsx'
-import { PeopleCell } from './people.tsx'
+import { PeopleCell, personLabel } from './people.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { errorText, localized, valueLabel, when, type T } from './text.ts'
@@ -179,6 +179,8 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
 }) {
   const { t, notify } = usePanel()
   const [open, setOpen] = useState(false)
+  // The people the ID column resolved, by ID: their name is then what the row shows instead of a field to type in.
+  const [resolved, setResolved] = useState<Record<string, PersonCandidate>>({})
   const refresh = useAction(async () => {
     try {
       const added = await refreshLabels!()
@@ -197,6 +199,9 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   const choices = (id: string) => Object.entries(labels).filter(([option]) => option === id
     || !rows.some(other => other[key.key] === option)).sort(byName)
   const blank = Object.fromEntries(field.columns.map(column => [column.key, column.type === 'select' ? column.options[0]!.value : '']))
+  // A column the first one fills: the name of the person chosen, read-only until nothing resolves.
+  const follows = field.columns.find(column => column.type === 'text' && column.auto)
+  const clearing = (next: string): Row => next ? {} : Object.fromEntries(follows ? [[follows.key, '']] : [])
   // Summarize a row by its second column only when that column is free text (e.g., a display name), not a select option.
   const named = field.columns[1]?.type === 'text' ? field.columns[1] : undefined
   const rowName = (row: Row) => (named && row[named.key]) || labels[row[key.key] ?? ''] || row[key.key] || ''
@@ -204,8 +209,20 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     const id = row[key.key] ?? '', change = (next: string) => set(index, { ...row, [column.key]: next })
     // An ID a Source can name is offered, and stays editable: a saved row is one a person may still correct.
     if (column.type === 'text' && column.people) {
+      // Choosing a person fills the column that follows them; clearing the ID empties it, since nobody is named then.
+      const picked = (next: string, candidate?: PersonCandidate) => {
+        if (candidate) setResolved(people => ({ ...people, [candidate.id]: candidate }))
+        // The person's own name replaces the label; a person the platform never named keeps whatever label the row had.
+        set(index, { ...row, [column.key]: next, ...clearing(next),
+          ...candidate?.name && follows ? { [follows.key]: candidate.name } : {} })
+      }
       return <PeopleCell key={column.key} label={localized(t, column.label)} source={column.people.source}
-        only={column.people.only} prompt={localized(t, column.people.label)} value={row[column.key] ?? ''} onChange={change} />
+        only={column.people.only} prompt={localized(t, column.people.label)} value={row[column.key] ?? ''} onChange={picked} />
+    }
+    // A column that follows the chosen person reads as text: their name is already decided, so it is not typed again.
+    if (column.type === 'text' && column.auto && resolved[row[key.key] ?? '']) {
+      const person = resolved[row[key.key] ?? '']!
+      return <span key={column.key} className="dt-row-label" title={personLabel(t, person)}>{personLabel(t, person, false)}</span>
     }
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
       return <span key={column.key} className={labels[id] ? 'dt-row-label' : 'dt-row-label dt-mono'} title={id}>{labels[id] ?? id}</span>
@@ -236,7 +253,7 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
       </select>
     }
     return <Input key={column.key} className={column.optional ? undefined : 'dt-mono'} aria-label={localized(t, column.label)}
-      placeholder={localized(t, column.label)}
+      placeholder={localized(t, column.auto ?? column.label)}
       required={!column.optional} pattern={column.pattern} spellCheck={false} value={row[column.key] ?? ''}
         onChange={event => change(event.target.value)} />
   }

@@ -6,7 +6,7 @@ import { checkDingtalk } from './dingtalk-check.ts'
 import { refreshGroupNames } from './dingtalk-groups.ts'
 import { DingtalkConfigSchema, dwsOf, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
 import { runDingtalk } from './dingtalk-loops.ts'
-import { describePerson, knownBots, searchContacts } from './dingtalk-people.ts'
+import { describePerson, enrichPeople, knownBots, searchContacts } from './dingtalk-people.ts'
 import { dingtalkThreadContext } from './dingtalk-read.ts'
 import { sourceContext } from './host.ts'
 import type { Localized, SourceKind } from './kind.ts'
@@ -89,6 +89,7 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
   people: {
     known: host => knownBots(sourceContext(host, dingtalkKind)),
     search: (host, query, signal) => searchContacts(sourceContext(host, dingtalkKind), query, signal),
+    enrich: (host, people, signal) => enrichPeople(sourceContext(host, dingtalkKind), people, signal),
     describe: describePerson,
   },
   threadContext: dingtalkThreadContext,
@@ -107,13 +108,15 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
           en: 'Opening the cell offers the senders the recent messages name, and typing a name searches the directory; anyone neither route finds can still be entered as a staffId or openDingTalkId. While the list is empty no request can become a Ticket.' },
         columns: [{ key: 'id', type: 'text', label: { zh: 'staffId / openDingTalkId', en: 'staffId / openDingTalkId' }, pattern: '[^\\s]+',
           people: { source: SOURCE, only: 'person', label: { zh: '选择候选，或直接填 id', en: 'Pick a candidate, or type an id' } } },
-          { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] },
+          { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true,
+            auto: { zh: '可选：给这一行起个名字', en: 'Optional: a name for this row' } }] },
       { key: 'bots', type: 'rows', label: { zh: '哪些机器人的消息算候选（可留空）', en: 'Bots whose messages count as candidates (optional)' },
         hint: { zh: '留空表示任何机器人的消息都不会成为候选，这是默认且安全的选择。这里填的是**别的机器人**——例如在群里发战报的那个——不是你本人，也不是回帖机器人；它们只能成为推断的候选，不能发起明确请求，也不能停止工单。列表里出现的是已经在这个群里发过言的机器人。',
           en: 'Leave it empty and no bot message becomes a candidate, which is the default and the safe choice. Entries here are **other bots** — the one posting reports into the group, not you and not the reply robot; they can only become inferred candidates, never an explicit request, and never stop a ticket. The choices are the bots already seen posting in this group.' },
         columns: [{ key: 'id', type: 'text', label: { zh: '机器人', en: 'Bot' }, pattern: '[^\\s]+',
           people: { source: SOURCE, only: 'bot', label: { zh: '选择见过的机器人，或直接填 id', en: 'Pick a bot seen here, or type an id' } } },
-          { key: 'name', type: 'text', label: { zh: '名字（可留空）', en: 'Name (optional)' }, optional: true }] },
+          { key: 'name', type: 'text', label: { zh: '名字（可留空）', en: 'Name (optional)' }, optional: true,
+            auto: { zh: '可选：给这一行起个名字', en: 'Optional: a name for this row' } }] },
     ],
     explicit: { zh: '名单内的人 @ 机器人或私聊机器人，总是明确的请求。', en: 'Someone on the list who mentions the robot or messages it directly always makes an explicit request.' },
     rows(stored) {

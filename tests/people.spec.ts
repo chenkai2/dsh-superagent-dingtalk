@@ -17,6 +17,9 @@ afterEach(() => { rmSync(directory, { recursive: true, force: true }) })
 const SEALED = '$:LWCP_v1:$DTfPimNSWhwVJ9fvWaJrnXzcv8PiUJ5s'
 /** An open ID a history read or the directory reports. */
 const OPEN = 'DXiPwg5VWNUWUkiPlvHiPRo7IPYba66YLhmt'
+const OPEN2 = 'DXiPwg5VWNUWUkiPlvHiPRo7IGR0NSiieaul0'
+const OPEN3 = 'DXiPwg5VWNUWXykVh9n5BuobgpokqP4lcS'
+const OPEN4 = 'DXiPwg5VWNUWXEkqzy7NQ8B8c4904oGpV7'
 type Sender = { name?: string; aliases?: string[]; at?: string; human?: boolean; source?: string }
 const sender = (id: string, { name = '', aliases = [], at = '2026-12-01T01:00:00.000Z', human = true, source = 'dingtalk' }: Sender = {}):
 Trigger => ({
@@ -124,6 +127,95 @@ it('adds a recorded bot and the directory\'s people after the senders, one line 
   ])
   // No typed name means nothing waited on a directory, so the answer says nothing about one.
   expect((await view(store, people, '   ')).contactSearch).toBeUndefined()
+  store.close()
+})
+
+it('reads a department only where two of the senders it shows share a name', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '陈凯', at: '2026-12-01T01:00:00.000Z' }))
+  store.triggers.save(sender(OPEN2, { name: '陈凯', at: '2026-12-01T02:00:00.000Z' }))
+  store.triggers.save(sender(OPEN3, { name: '齐圣福', at: '2026-12-01T03:00:00.000Z' }))
+  let asked: KnownPerson[][] = []
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => {
+    asked.push([...list])
+    // Each person's own department, as the directory would answer with their own record.
+    return list.map(person => ({ ...person, dept: person.ids[0] === OPEN ? '运营研发部' : '信息安全部' }))
+  } }
+  // No name was typed, so nothing was searched; the two 陈凯 cannot be told apart by their name, so they are read.
+  const { items } = await view(store, people, '')
+  expect(asked).toHaveLength(1)
+  expect(asked[0]!.map(person => person.name)).toEqual(['陈凯', '陈凯'])
+  // One lookup for both of them, each written with the department that is now the only thing telling them apart.
+  expect(items.filter(item => item.name === '陈凯').map(item => item.facts)).toEqual([
+    [{ kind: 'dept', value: '信息安全部' }], [{ kind: 'dept', value: '运营研发部' }]])
+  expect(items.find(item => item.name === '齐圣福')?.facts).toEqual([])
+  store.close()
+})
+
+it('leaves a collided name without a department when the directory does not name them, and keeps the row', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '陈凯', at: '2026-12-01T01:00:00.000Z' }))
+  store.triggers.save(sender(OPEN2, { name: '陈凯', at: '2026-12-01T02:00:00.000Z' }))
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) =>
+    // The directory holds a record for one of them only.
+    list.map(person => person.ids[0] === OPEN ? { ...person, dept: '运营研发部' } : person) }
+  const { items } = await view(store, people, '')
+  // Newest first, so the person with no record is the row above.
+  expect(items.map(item => item.facts)).toEqual([[], [{ kind: 'dept', value: '运营研发部' }]])
+  store.close()
+})
+
+it('reads nothing at all when no two candidates share a name, so a list of strangers stays instant', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  for (const [index, name] of ['陈凯', '齐圣福', '关顺天'].entries())
+    store.triggers.save(sender([OPEN, OPEN2, OPEN3][index]!, { name, at: `2026-12-01T0${index}:00:00.000Z` }))
+  let asked = 0
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => {
+    asked += 1
+    return [...list]
+  } }
+  const { items } = await view(store, people, '')
+  expect(asked).toBe(0)
+  expect(items.map(item => item.facts)).toEqual([[], [], []])
+  store.close()
+})
+
+it('tells a name apart whatever case and spacing it was written with, and never collides two empty ones', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: 'Alice', at: '2026-12-01T01:00:00.000Z' }))
+  store.triggers.save(sender(OPEN2, { name: ' alice ', at: '2026-12-01T02:00:00.000Z' }))
+  store.triggers.save(sender(OPEN3, { name: '', at: '2026-12-01T03:00:00.000Z' }))
+  store.triggers.save(sender(OPEN4, { name: '', at: '2026-12-01T04:00:00.000Z' }))
+  const asked: KnownPerson[][] = []
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => {
+    asked.push([...list])
+    return [...list]
+  } }
+  await view(store, people, '')
+  // The two spellings of one name collide; the two nameless people do not.
+  expect(asked.map(list => list.length)).toEqual([2])
+  store.close()
+})
+
+it('lists a person with no facts when no Source can say anything more about them', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '齐圣福' }))
+  // A Source that cannot read the directory answers with the people it was given, and the list stays usable.
+  const people = { ...DINGTALK, enrich: async (_host: unknown, list: readonly KnownPerson[]) => [...list] }
+  expect((await view(store, people, '')).items).toEqual([candidate({ id: OPEN, name: '齐圣福', shown: '…YLhmt' })])
+  store.close()
+})
+
+it('leaves a searched list enriched whole, since a name the operator typed is a question for the directory', async () => {
+  const store = new Store(join(directory, 'orchestrator.sqlite'))
+  store.triggers.save(sender(OPEN, { name: '陈凯', at: '2026-12-01T01:00:00.000Z' }))
+  const asked: KnownPerson[][] = []
+  const people = { ...DINGTALK,
+    search: async () => [person([OPEN2], '齐圣福')],
+    enrich: async (_host: unknown, list: readonly KnownPerson[]) => { asked.push([...list]); return [...list] } }
+  await view(store, people, '齐')
+  // No two names collide here, yet both are read: the operator asked the directory about a name.
+  expect(asked.map(list => list.map(entry => entry.name).sort())).toEqual([['陈凯', '齐圣福']])
   store.close()
 })
 

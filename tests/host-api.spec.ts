@@ -33,6 +33,15 @@ it('falls back to the Session controller when only the older catalog reader exis
   expect(older).toHaveBeenCalledOnce()
 })
 
+it('reaches a service the plugin does not inject by name, never as a property an inject guard refuses', async () => {
+  const guarded = {
+    get: (name: string) => name === 'modelController' ? { catalog: async () => catalog } : undefined,
+    // Cordis refuses a property read of a service the plugin never listed in `inject`, with this message.
+    get modelController(): never { throw new Error('cannot get property "modelController" without inject') },
+  } as unknown as Context
+  expect(await modelCatalog(guarded)).toBe(catalog)
+})
+
 it('says which surfaces it looked for when a release has no model catalog', async () => {
   await expect(modelCatalog(hostContext())).rejects.toThrow('modelController.catalog nor sessionController.modelCatalog')
 })
