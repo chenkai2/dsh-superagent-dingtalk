@@ -23,14 +23,15 @@ const SOURCE = 'dingtalk'
 
 /**
  * DingTalk Source: reads a conversation through the operator's `dws` CLI, receives messages addressed to an application
- * robot over the Stream long connection, and replies as a bot so its words are never attributed to the operator.
+ * robot over the Stream long connection, and replies as a bot. A group whose robot cannot post still hears back as the
+ * operator when `replyFallback` allows it, and the receipt records which identity spoke.
  */
 export const dingtalkKind: SourceKind<DingtalkConfig> = {
   kind: SOURCE,
   title: { zh: '钉钉', en: 'DingTalk' },
   description: {
-    zh: '读取配置的群和私聊：用 dws 以你本人身份读取全量消息，用 Stream 机器人接收 @ 它的消息；回复一律以机器人身份发出。',
-    en: 'Reads the configured groups and direct messages: dws reads them as the operator, and a Stream robot receives the messages that address it; every reply is posted as a bot.',
+    zh: '读取配置的群和私聊：用 dws 以你本人身份读取全量消息，用 Stream 机器人接收 @ 它的消息；回复以机器人身份发出，机器人发不出时可改用你本人身份补发一次。',
+    en: 'Reads the configured groups and direct messages: dws reads them as the operator, and a Stream robot receives the messages that address it; replies are posted as a bot, with one fallback to your own identity when the bot cannot post.',
   },
   schema: DingtalkConfigSchema,
   fields: [
@@ -53,7 +54,11 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
     { key: 'dwsEnabled', type: 'switch', label: { zh: '用 dws 读取消息', en: 'Read messages through dws' },
       hint: { zh: '以你本人身份读取群消息，能看到没有 @ 机器人的消息和历史。关闭后只能靠 Stream 接收 @ 机器人的消息。', en: 'Reads a group as the operator, including messages that do not address the robot and their history. When off, only messages that address the robot through Stream are received.' } },
     { key: 'dwsCli', type: 'text', label: { zh: 'dws 命令', en: 'dws command' },
-      hint: { zh: '命令名或绝对路径。执行器以 dws 调用它读取消息；智能体不得以它发送消息，发送只走机器人身份。', en: 'A command name or absolute path. Executors call it as dws to read; agents must never send with it, because sending is bot-signed only.' } },
+      hint: { zh: '命令名或绝对路径。执行器以 dws 调用它读取消息；机器人发不出时也用它以你本人身份补发（可在下面关闭）。', en: 'A command name or absolute path. Executors call it as dws to read; when the bot cannot post, it also sends once as you (which the setting below can turn off).' } },
+    { key: 'replyFallback', type: 'select', label: { zh: '机器人发不出时改用你本人身份', en: 'Send as you when the robot cannot' },
+      hint: { zh: '机器人被永久拒绝（例如机器人不在这个群、或 RobotCode 不正确）时，用 dws 以你本人身份把同一条消息补发一次，回执里记下是谁发的；消息正文不变。选「从不」则直接记为发送失败，不再重试。', en: 'When the bot is permanently refused (for example it is not in the chat, or the RobotCode is wrong), dws sends the same message once as you; the receipt records which identity spoke and the body is unchanged. "Never" ends the message as failed instead.' },
+      options: [{ value: 'operator', label: { zh: '改用本人身份（默认）', en: 'Send as the operator (default)' } },
+        { value: 'never', label: { zh: '从不', en: 'Never' } }] },
     { key: 'streamClientId', type: 'text', label: { zh: 'Stream 机器人 ClientID（AppKey）', en: 'Stream robot ClientID (AppKey)' },
       hint: { zh: '企业内部应用的 AppKey。应用需添加机器人能力、消息接收模式选 Stream，并发布版本。**没有可用的 dws 时这一项必填**——它是那时唯一的收消息通道；有 dws 时可以留空，只靠轮询。', en: 'The AppKey of the internal application, which needs the robot capability, Stream as its receiving mode, and a published version. **Required when no usable dws is present**, because it is then the only way to receive; with dws it may stay empty and polling is the reader.' } },
     { key: 'streamClientSecret', type: 'text', label: { zh: 'Stream 机器人 Client*', en: 'Stream robot Client*' } },
@@ -136,7 +141,7 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
   environment: {
     variables: [
       { key: 'DSH_SUPERAGENT_DINGTALK_CHAT', description: { zh: '接下工单的钉钉会话 openConversationId；工单不是从钉钉来的时为空', en: 'openConversationId of the DingTalk conversation that started the ticket; empty when the ticket did not start on DingTalk' } },
-      { key: 'DSH_SUPERAGENT_DINGTALK_ROBOT', description: { zh: '接收这条消息的机器人；回复一律以机器人身份发出，不得以你本人名义发言', en: 'The robot that received the message. Every reply is posted as a bot and must never speak as the operator' } },
+      { key: 'DSH_SUPERAGENT_DINGTALK_ROBOT', description: { zh: '接收这条消息的机器人；回复以机器人身份发出，机器人发不出时才由运行器以你本人身份补发', en: 'The robot that received the message. Replies are posted as a bot; only when the bot cannot post does the runtime resend as the operator' } },
     ],
     values: ({ trigger }) => ({
       DSH_SUPERAGENT_DINGTALK_CHAT: trigger?.source === SOURCE ? String(trigger.meta.conversationId ?? '') : '',

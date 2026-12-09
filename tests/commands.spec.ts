@@ -75,7 +75,7 @@ describe('Channels', () => {
     for (const [code, message] of [[230011, 'The message is recalled'], [230001, 'message not found'], [231003,
       'The message is withdrawn']] as const) {
       run.mockRejectedValueOnce(lark(code, message))
-      expect(await send(value, feishu)).toBe('gone')
+      expect(await send(value, feishu)).toEqual({ status: 'gone' })
     }
     run.mockRejectedValueOnce(lark(232011, 'operator is not in the chat'))
     const hint = 'The Feishu bot is not a member of the chat. Add the bot in the chat settings, then retry.'
@@ -95,7 +95,7 @@ describe('Channels', () => {
     const gh = vi.spyOn(value, 'gh')
     for (const stderr of ['gh: This issue was deleted (HTTP 410)', 'gh: Unable to create comment because issue is locked. (HTTP 403)']) {
       gh.mockRejectedValueOnce(commandError({ stderr, code: 1 }))
-      expect(await send(value, reply)).toBe('gone')
+      expect(await send(value, reply)).toEqual({ status: 'gone' })
     }
     // GitHub also answers 404 for a private repository the agent lost access to, so 404 is retried rather than dropped.
     for (const stderr of ['gh: Not Found (HTTP 404)', 'gh: Server Error (HTTP 500)']) {
@@ -108,7 +108,7 @@ describe('Channels', () => {
     const pages = vi.spyOn(value, 'pages').mockResolvedValue([])
     const gh = vi.spyOn(value, 'gh')
       .mockRejectedValueOnce(commandError({ stderr: 'gh: Not Found (HTTP 404)', code: 1 })).mockResolvedValueOnce({})
-    expect(await send(value, { ...reply, channel: githubChannel(8, `https://github.com/${REPOSITORY}/pull/8#discussion_r7`) })).toBe('sent')
+    expect(await send(value, { ...reply, channel: githubChannel(8, `https://github.com/${REPOSITORY}/pull/8#discussion_r7`) })).toEqual({ status: 'sent', by: 'bot' })
     expect((pages.mock.calls[0] as unknown[])[1]).toBe('issues/8/comments')
     const post = ['api', `repos/${REPOSITORY}/issues/8/comments`, '--method', 'POST', '-f', expect.stringContaining('Done')]
     expect(gh.mock.calls[1]![0]).toEqual(post)
@@ -181,6 +181,17 @@ it('names only the program and how it ended when a command prints no diagnostics
   expect(commandError(timedOut, '/path/lark-bot')).toMatchObject({ message: 'lark-bot timed out after 90 s' })
   expect(String(commandError(timedOut, '/path/lark-bot'))).not.toContain('withdrawn')
 })
+it('reads a structured CLI refusal: whether a retry helps, the trace, and the business error inside the detail', () => {
+  const stderr = JSON.stringify({ error: { category: 'api', code: 1, message: 'business error: success=false', reason: 'business_error',
+    retryable: false, server_key: 'bot', trace_id: '213d21af17967906949516677e052d',
+    technical_detail: 'IPaaS 调用失败。所有值：{"success":false,"errorCode":"1001","errorMsg":"错误描述: robot 不存在"}' } })
+  expect(commandError({ stderr, code: 1 })).toMatchObject({ message: 'business error: success=false (1)', code: 1, exitCode: 1,
+    detail: { retryable: false, reason: 'business_error', traceId: '213d21af17967906949516677e052d', errorCode: '1001',
+      errorMessage: '错误描述: robot 不存在' } })
+  // An envelope that says nothing about retrying stays silent, so its caller keeps the default retries.
+  expect(commandError({ stderr: JSON.stringify({ error: { code: 5, message: 'no detail' } }), code: 1 })).toMatchObject({ detail: {} })
+})
+
 it('reports failures as CliError with the code the CLI names and the exit status', async () => {
   const notFound = commandError({ stderr: 'gh: Not Found (HTTP 404)\n', code: 1 })
   expect(notFound).toBeInstanceOf(CliError)

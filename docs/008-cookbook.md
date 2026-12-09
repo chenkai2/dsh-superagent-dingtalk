@@ -160,22 +160,22 @@ Revalidation calls `scope` with the Mandate's stored metadata. Make it depend on
 ```
 
 ```ts
-export async function sendWebhook(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
+export async function sendWebhook(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<SendOutcome> {
   const { conversation, message: to } = message.channel.address
   if (!conversation || !to) throw new Error('Missing webhook reply target')
   try {
     await host.commands.run('hookq', ['reply', '--conversation', conversation, '--to', to, '--key', message.id,
       '--text', message.text])
-    return 'sent'
+    return { status: 'sent', by: 'bot' }
   } catch (error) {
-    if (error instanceof CliError && error.code === 410) return 'gone'
+    if (error instanceof CliError && error.code === 410) return { status: 'gone' }
     throw error
   }
 }
 ```
 
 - **Idempotent sends.** Outbox calls `SourceRegistry.send`, which invokes `channel.send`. Messages wait while the Source plugin is unloaded. A send may fail after the remote service received it, so retries must not duplicate messages. Use `message.id` as an idempotency key: `hookq` supports `--key`; GitHub stores a hidden comment marker; Feishu accepts an idempotency key.
-- **Permanent versus retryable failure.** Return `sent` on success and `gone` only when delivery is permanently impossible, such as the example's 410. A gone message is retained as dropped and never queued again; it appears in `GET sources` and on the Source page. Throw for other failures so Outbox retries after 5 seconds, doubling to 300 seconds. `CliError.code` is the code reported by the CLI output.
+- **Permanent versus retryable failure.** Answer `{status: 'sent', by}` on success, naming the identity that signed it (`bot`, or `operator` for a fallback), and `{status: 'gone'}` only when delivery is permanently impossible, such as the example's 410. A gone message is retained as dropped and never queued again; it appears in `GET sources` and on the Source page. Throw for a failure a retry may fix, so Outbox retries after 5 seconds, doubling to 300 seconds. Answer `{status: 'failed', failure}` for a permanent refusal no retry can fix: the receipt settles as failed, keeps the actionable `reason` and `traceId` the panel shows, and the effect is deleted rather than retried. `CliError.code` is the code reported by the CLI output; `CliError.detail` carries what a structured envelope says, such as `retryable` and `trace_id`.
 - **Allowed destinations.** `allowed(address, config)` checks only the saved address and current configuration. Put every required fact in the address; for example, Feishu records whether the chat is direct. A destination no longer listened to is dropped, while a disabled Source leaves messages waiting. Without `allowed`, all addresses are permitted while the Source is enabled.
 - **Links.** `link(address, links)` returns the URL and label the panel displays through `SourceRegistry.link`.
 

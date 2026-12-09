@@ -52,9 +52,14 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
         <Button variant="outline" size="sm" icon={<Icon name="dismiss" size={14} />} disabled={post.busy}
           onClick={() => { void post.run(() => call('POST decisions/:id/dismiss', { id: problem.decisionId })) }}>{t('dismiss')}</Button>
       </>)
-    case 'outgoing': return row(t('problemReply', { source: valueLabel(t, 'source', problem.outgoing.channel.source),
-      attempts: problem.outgoing.attempts }),
-      raw(problem.outgoing.error), undefined)
+    case 'outgoing': {
+      const failed = problem.outgoing.reason
+      const source = valueLabel(t, 'source', problem.outgoing.channel.source)
+      // A permanent refusal names its cause once for the conversation; a retrying one keeps counting attempts.
+      return failed
+        ? row(t('problemReplyFailed', { source, count: problem.outgoing.count, reason: localized(t, failed) }), undefined, undefined)
+        : row(t('problemReply', { source, attempts: problem.outgoing.attempts }), raw(problem.outgoing.error), undefined)
+    }
   }
 }
 

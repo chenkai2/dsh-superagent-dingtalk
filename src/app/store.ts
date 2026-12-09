@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { key, threadKey, type ChannelRef, type Decision, type OutboundMessage, type ReplyStatus, type Repositories, type Thread, type ThreadFact,
   type ThreadFacts, type Ticket, type Trigger, type TriggerDisposition } from '../core/index.ts'
 import { KV, type Family, type Key } from '../kv.ts'
+import type { DeliverySender, SendFailure } from '../sources/kind.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
 import { Versions } from './versions.ts'
@@ -14,8 +15,16 @@ import { storeReads } from './store-read.ts'
 export interface TimelinePlace { at: string; id: string }
 /** Why a message was dropped: its conversation can never receive it (`channelGone`), or its Source no longer listens to it (`channelIgnored`). */
 export type DropReason = 'channelGone' | 'channelIgnored'
-/** Outbound message receipt tracked in the outbox from the moment it is queued (`pending`, `sent`, or `dropped`); delivery attempt counts live on its `reply` effect. */
-export interface Receipt extends OutboundMessage { status: ReplyStatus; dropped?: { at: string; reason: DropReason } }
+/**
+ * Outbound message receipt tracked in the outbox from the moment it is queued (`pending`, `sent`, `dropped` or `failed`).
+ * Delivery attempt counts live on its `reply` effect; a permanent refusal that ended delivery stays in `failure`, so the
+ * panel names the cause after the effect is gone.
+ */
+export interface Receipt extends OutboundMessage { status: ReplyStatus; dropped?: { at: string; reason: DropReason }
+  /** Who signed the message that went out, so a reply sent as the operator is not mistaken for the bot's. */
+  deliveredBy?: DeliverySender
+  /** Why a permanent refusal ended delivery, with the actionable sentence and the server trace. */
+  failure?: SendFailure }
 /** A dropped outbound message receipt, with the timestamp and reason it was dropped. */
 export type Dropped = Receipt & { dropped: { at: string; reason: DropReason } }
 /** Saved settings snapshot with the policy version and ticket notifications it produced (`internal` saves have no origin). */
@@ -268,23 +277,32 @@ export class Store implements Repositories {
       return Number(this.db.prepare('INSERT OR IGNORE INTO outbox (id, value) VALUES (?, ?)').run(message.id, JSON.stringify(receipt)).changes) > 0
     },
     /**
-     * Marks a pending receipt as sent or dropped (with drop reason and timestamp), recreating the receipt if the message
-     * was withdrawn while being sent so its ID cannot be queued again.
+     * Marks a pending receipt as sent (naming the identity that signed it) or dropped (with drop reason and timestamp),
+     * recreating the receipt if the message was withdrawn while being sent so its ID cannot be queued again.
      */
-    settle: (message: OutboundMessage, outcome: 'sent' | DropReason): void => {
-      const settled = outcome === 'sent' ? { status: 'sent' } : { status: 'dropped', dropped: { at: new Date().toISOString(), reason: outcome } }
-      const { id, channel, text, kind, ticketId } = message
-      const updated = this.db.prepare("UPDATE outbox SET value = json_patch(value, ?) WHERE id = ? AND value ->> '$.status' = 'pending'")
-        .run(JSON.stringify(settled), id)
-      if (!Number(updated.changes)) this.db.prepare('INSERT OR IGNORE INTO outbox (id, value) VALUES (?, ?)')
-        .run(id, JSON.stringify({ id, channel, text, kind, ...ticketId ? { ticketId } : {}, ...settled }))
+    settle: (message: OutboundMessage, outcome: 'sent' | DropReason, by: DeliverySender = 'bot'): void => {
+      this.finishReceipt(message, outcome === 'sent' ? { status: 'sent', deliveredBy: by }
+        : { status: 'dropped', dropped: { at: new Date().toISOString(), reason: outcome } })
     },
+    /**
+     * Ends a pending receipt as failed, keeping the refusal's reason, trace and whether it was permanent, and recreating
+     * the receipt if the message was withdrawn while being sent. A failed receipt never enters the `reply` effect again.
+     */
+    fail: (message: OutboundMessage, failure: SendFailure): void => { this.finishReceipt(message, { status: 'failed', failure }) },
     /**
      * Withdraws a pending message that has not yet been sent.
      * @returns Whether a pending message with `id` was waiting and removed.
      */
     withdraw: (id: string): boolean =>
       Number(this.db.prepare("DELETE FROM outbox WHERE id = ? AND value ->> '$.status' = 'pending'").run(id).changes) > 0,
+  }
+  /** Writes a settled receipt over a pending one, or recreates it when a send took it out of the outbox. */
+  private finishReceipt(message: OutboundMessage, settled: Record<string, unknown>): void {
+    const { id, channel, text, kind, ticketId } = message
+    const updated = this.db.prepare("UPDATE outbox SET value = json_patch(value, ?) WHERE id = ? AND value ->> '$.status' = 'pending'")
+      .run(JSON.stringify(settled), id)
+    if (!Number(updated.changes)) this.db.prepare('INSERT OR IGNORE INTO outbox (id, value) VALUES (?, ?)')
+      .run(id, JSON.stringify({ id, channel, text, kind, ...ticketId ? { ticketId } : {}, ...settled }))
   }
 }
 export { key, threadKey }

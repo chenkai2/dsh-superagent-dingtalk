@@ -15,9 +15,9 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 **读和写必须用不同身份。** 钉钉没有「机器人读群全量消息」的接口，但**操作者本人的 OAuth 身份**能读到自己在的群的全部消息；反过来，机器人只能收到 @ 它的消息，却能稳定发消息。所以：
 
 - **读**：`dws` 以操作者身份轮询，拿到全量消息与历史；
-- **写**：一律以**机器人身份**发出（`sessionWebhook`、群机器人 webhook、或 `dws ... send-by-bot`）。
+- **写**：默认以**机器人身份**发出（`sessionWebhook`、群机器人 webhook、或 `dws ... send-by-bot`）；机器人被永久拒绝（`retryable: false`，例如机器人不在群里、RobotCode 不对）时，可用 `replyFallback`（默认开）改用 `dws chat message send` 以**你本人身份**补发一次，且回执里记下 `deliveredBy`。
 
-结果是 agent 说的话永远署名机器人，不会冒充操作者。
+结果是 agent 的话默认署名机器人，不会冒充操作者；只有机器人确实发不出去、且你允许时才由你本人身份送达，事后可查是哪一种。
 
 **「谁在说话」有三个正交信号。** `sendType: user` + 无标记是真人；`sendType: user` + `messageAiSendFlag` 是工具借你的账号发的（客户端显示「通过AI发送」），必须跳过，否则 agent 会把自己上一轮的输出当成新指令；`sendType: robot` 是机器人。详见下文。
 
@@ -41,9 +41,9 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 所以这个 Source 把两件事拆开：
 
 - **读**：`dws` 以操作者身份轮询，拿到全量消息与历史；
-- **写**：一律以**机器人身份**发出（`sessionWebhook`、群机器人 webhook、或 `dws chat message send-by-bot`）。
+- **写**：默认以**机器人身份**发出（`sessionWebhook`、群机器人 webhook、或 `dws chat message send-by-bot`）。机器人被钉钉永久拒绝时（`retryable: false`，例如 error 1001「robot 不存在」或 RobotCode 不正确），`replyFallback` 默认 `operator`，会用 `dws chat message send` 把同一条正文以**你本人身份**补发一次；设成 `never` 则直接落失败终态。回执里记 `deliveredBy: 'bot' | 'operator'`，日志与面板都能查到是谁发的。
 
-结果是 agent 说的话永远署名机器人，不会冒充操作者。同理，读到 `sendType: robot` 的消息时它属于机器人，执行器会把它排除在「谁在派活」之外，避免把自己的输出当成新指令。
+结果是 agent 的话默认署名机器人，不会冒充操作者；只有在机器人确实发不出去、且你允许时，才由你本人身份送达，事后可查是哪一种。同理，读到 `sendType: robot` 的消息时它属于机器人，执行器会把它排除在「谁在派活」之外，避免把自己的输出当成新指令。
 
 ### 怎么分辨「谁在说话」
 
@@ -57,9 +57,9 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 
 第二行是这套设计的关键。`dws chat message send` 以操作者身份发出，`sendType` 是 `user`，光看这个字段无法和自己的发言区分；钉钉用 `messageAiSendFlag` 补上了这层。所以：
 
-- **本 Source 从不用 `dws chat message send`**，回复一律走机器人身份（`sendType: robot`）；
-- 历史读取时，带 `messageAiSendFlag` 的消息**直接跳过**，避免把自己的话读成新指令；
-- 实测限制：Stream 回调的报文里**没有**这个字段，只有 `dws chat message list` 有。所以 Stream 路径靠「本 Source 不发操作者消息」来保证；轮询路径有结构化的双重保护。
+- 回复**默认**走机器人身份（`sendType: robot`）；只有机器人被永久拒绝、且 `replyFallback` 开着时，才用 `dws chat message send` 以你本人身份补发一次（`sendType: user` + `messageAiSendFlag`），正文不变、回执记 `deliveredBy`；
+- 历史读取时，带 `messageAiSendFlag` 的消息**直接跳过**，避免把自己的话读成新指令——操作者身份的回退由这条规则兜底；
+- 实测限制：Stream 回调的报文里**没有**这个字段，只有 `dws chat message list` 有；轮询路径有结构化的双重保护。
 
 ### 打开它
 

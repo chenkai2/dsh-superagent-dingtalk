@@ -3,7 +3,7 @@ import type { ChannelRef, OutboundMessage, ScopeResult, SourceScope, Trigger } f
 import type { Commands } from '../infra/commands.ts'
 import { HealthBoard, type HealthEntry } from '../infra/health.ts'
 import { AdmissionTableSchema, type Settings } from '../policy.ts'
-import type { ChannelLink, ChannelLinks, SourceInstance, SourceKind, TriggerContext, VariableSpec } from './kind.ts'
+import type { ChannelLink, ChannelLinks, SendOutcome, SourceInstance, SourceKind, TriggerContext, VariableSpec } from './kind.ts'
 
 
 /**
@@ -89,13 +89,14 @@ export class SourceRegistry implements SourceScope {
     })
   }
   /**
-   * Sends a message idempotently through its Channel's kind; returns `'waiting'` while the kind is not installed, or
-   * `'gone'` when the target (or a kind without channels) can never receive it.
+   * Sends a message idempotently through its Channel's kind; answers `'waiting'` while the kind is not installed, and
+   * otherwise what the Channel reports: who sent it, that the target can never receive it (also for a kind without
+   * channels), or why a permanent refusal ended delivery.
    */
-  async send(message: OutboundMessage, commands: Commands): Promise<'sent' | 'gone' | 'waiting'> {
+  async send(message: OutboundMessage, commands: Commands): Promise<SendOutcome | 'waiting'> {
     const kind = this.kinds.get(message.channel.source)
     if (!kind) return 'waiting'
-    if (!kind.channel) return 'gone'
+    if (!kind.channel) return { status: 'gone' }
     // A Channel may need its own Source's settings to choose a sender, so resolve them here rather than in every Channel.
     const config = <C extends Record<string, unknown>>(id: string): C | undefined => {
       const instance = this.instance<C>(id)

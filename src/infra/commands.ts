@@ -8,11 +8,52 @@ import type { Deployment } from '../deployment.ts'
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
 /**
+ * What a CLI error envelope says beyond its message, as `dws` reports it. A channel reads `retryable` to tell a
+ * permanent refusal from a transient one, and keeps `traceId` and the business error for support.
+ */
+export interface CliErrorDetail {
+  /** Whether the server says a retry can help; omitted when the output did not say. */
+  retryable?: boolean
+  /** The server's failure class, such as `business_error`. */
+  reason?: string
+  /** The server's trace ID, which its support asks for. */
+  traceId?: string
+  /** The business error code inside the envelope, such as DingTalk's `1001`, as text because codes are not all numbers. */
+  errorCode?: string
+  /** The business error message inside the envelope, such as DingTalk's robot explanation. */
+  errorMessage?: string
+}
+/**
  * Error thrown by Commands when a CLI invocation fails, capturing stderr diagnostics, API error codes, and exit status without echoing command arguments.
- * Source channels and pollers inspect its code to distinguish deleted conversations from retryable failures.
+ * Source channels and pollers inspect its code to distinguish deleted conversations from retryable failures, and its
+ * `detail` for what a structured CLI envelope says beyond the message.
  */
 export class CliError extends Error {
-  constructor(message: string, readonly code?: number, readonly exitCode?: number) { super(message) }
+  constructor(message: string, readonly code?: number, readonly exitCode?: number, readonly detail: CliErrorDetail = {}) { super(message) }
+}
+/** A structured CLI error envelope, whose fields the CLI may print beside or inside prose. */
+interface ErrorEnvelope {
+  error?: { code?: number; message?: string; retryable?: boolean; reason?: string; trace_id?: string; technical_detail?: string
+    errorCode?: string | number; errorMsg?: string }
+}
+/**
+ * The business error an envelope's technical detail wraps, such as `{"success":false,"errorCode":"1001","errorMsg":"robot 不存在"}`.
+ * The CLI may embed it as JSON or print its fields as prose, so both forms are read; a detail without one answers nothing.
+ */
+function businessError(detail: string | undefined): Pick<CliErrorDetail, 'errorCode' | 'errorMessage'> {
+  if (!detail) return {}
+  const json = detail.indexOf('{') >= 0 ? detail.slice(detail.indexOf('{')) : ''
+  if (json) {
+    try {
+      const inner = JSON.parse(json) as { errorCode?: unknown; errorMsg?: unknown }
+      return { ...inner.errorCode === undefined ? {} : { errorCode: String(inner.errorCode) },
+        ...typeof inner.errorMsg === 'string' ? { errorMessage: inner.errorMsg } : {} }
+    } catch { /* The detail is prose around an embedded object this reader cannot frame. */ }
+  }
+  const code = /"?errorCode"?\s*[:=]\s*"?([A-Za-z0-9_.-]+)"?/.exec(detail)?.[1]
+  const message = /"?errorMsg"?\s*[:=]\s*(?:"((?:[^"\\]|\\.)*)"|([^,}\n]*))/.exec(detail)
+  const said = message?.[1] ?? message?.[2]?.trim()
+  return { ...code ? { errorCode: code } : {}, ...said ? { errorMessage: said } : {} }
 }
 /** Extracts a sanitized error from a failed subprocess without echoing argv, which may contain message text. */
 export function commandError(error: unknown, program = 'command'): Error {
@@ -20,11 +61,18 @@ export function commandError(error: unknown, program = 'command'): Error {
   const exitCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'number' ? error.code : undefined
   if (error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string') {
     const stderr = error.stderr.trim()
-    let parsed: { error?: { code?: number; message?: string } } | undefined
-    try { parsed = JSON.parse(stderr.slice(stderr.indexOf('{'))) as typeof parsed }
+    let parsed: ErrorEnvelope | undefined
+    try { parsed = JSON.parse(stderr.slice(stderr.indexOf('{'))) as ErrorEnvelope }
     catch { /* Non-JSON CLI diagnostics are retained below. */ }
     const code = parsed?.error?.code
-    if (parsed?.error?.message) return new CliError(`${parsed.error.message}${code ? ` (${code})` : ''}`, code, exitCode)
+    if (parsed?.error?.message) {
+      const detail: CliErrorDetail = { ...parsed.error.retryable === undefined ? {} : { retryable: parsed.error.retryable },
+        ...parsed.error.reason ? { reason: parsed.error.reason } : {}, ...parsed.error.trace_id ? { traceId: parsed.error.trace_id } : {},
+        ...parsed.error.errorCode === undefined ? {} : { errorCode: String(parsed.error.errorCode) },
+        ...typeof parsed.error.errorMsg === 'string' ? { errorMessage: parsed.error.errorMsg } : {},
+        ...businessError(parsed.error.technical_detail) }
+      return new CliError(`${parsed.error.message}${code ? ` (${code})` : ''}`, code, exitCode, detail)
+    }
     // `gh` exits non-zero on HTTP errors (such as `gh: Not Found (HTTP 404)`) and on `gh: HTTP 304`, which ETag polling relies on.
     if (stderr) return new CliError(stderr.slice(0, 2000), Number(/\bHTTP (\d{3})\b/.exec(stderr)?.[1]) || undefined, exitCode)
   }
@@ -50,7 +98,7 @@ export function validItems<T>(item: z.ZodType<T>, list: readonly unknown[], tall
 function membership(error: unknown): unknown {
   if (!(error instanceof CliError) || error.code !== 232011) return error
   const hint = 'The Feishu bot is not a member of the chat. Add the bot in the chat settings, then retry.'
-  return new CliError(hint, error.code, error.exitCode)
+  return new CliError(hint, error.code, error.exitCode, error.detail)
 }
 /**
  * Executes gh, lark-cli, and git subprocesses with deployment account credentials, timeouts, and abort signals.

@@ -99,6 +99,9 @@ export function storeReads(db: DatabaseSync) {
   failingReplies: (): (Receipt & { attempts: number; error: string })[] => db.prepare(`SELECT o.value, e.attempts, e.error FROM effect e
     JOIN outbox o ON o.id = e.key WHERE e.kind = 'reply' AND e.attempts > 0 ORDER BY e.seq`).all()
     .map(row => ({ ...JSON.parse(String(row.value)) as Receipt, attempts: Number(row.attempts), error: String(row.error) })),
+  /** Messages whose delivery ended as failed, newest first; the overview coalesces them per conversation and cause. */
+  failedReplies: (limit = 200): Receipt[] =>
+    values("SELECT value FROM outbox WHERE value ->> '$.status' = 'failed' ORDER BY rowid DESC LIMIT ?", limit),
   droppedReplies: (limit = 20): Dropped[] =>
     values('SELECT value FROM outbox WHERE dropped IS NOT NULL ORDER BY dropped DESC LIMIT ?', limit),
   droppedSince: (since: string): number => Number(db.prepare('SELECT COUNT(*) AS n FROM outbox WHERE dropped >= ?').get(since)?.n ?? 0),

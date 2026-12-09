@@ -2,6 +2,8 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { sendDingtalk } from '../src/sources/dingtalk-channel.ts'
+import { DwsError } from '../src/sources/dingtalk-dws.ts'
+import { CliError, type Commands } from '../src/infra/commands.ts'
 import { DingtalkConfigSchema } from '../src/sources/dingtalk-config.ts'
 import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
@@ -69,7 +71,7 @@ it('posts a bot-signed Markdown message through a group robot, and signs it when
     bots: [{ name: '发布机器人', conversationId: 'cid/A', token: 'tok', secret: 'secret-value' }],
   })
   const host = hostWith(config)
-  await expect(sendDingtalk(host, message({ purpose: 'attention', text: '要不要合并？' }))).resolves.toBe('sent')
+  await expect(sendDingtalk(host, message({ purpose: 'attention', text: '要不要合并？' }))).resolves.toEqual({ status: 'sent', by: 'bot' })
   expect(calls[0]!.url).toContain('access_token=tok')
   expect(calls[0]!.url).toContain('sign=')
   const body = JSON.parse(calls[0]!.body) as { msgtype: string; markdown: { title: string; text: string } }
@@ -84,7 +86,7 @@ it('reports a refused group robot as gone when the token or signature is wrong',
   vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ errcode: 300001, errmsg: 'token is not exist' }) }) as Response)
   const config = DingtalkConfigSchema.parse({ bots: [{ name: 'b', conversationId: 'cid/A', token: 'bad' }] })
   const host = hostWith(config)
-  await expect(sendDingtalk(host, message())).resolves.toBe('gone')
+  await expect(sendDingtalk(host, message())).resolves.toEqual({ status: 'gone' })
 })
 
 it('prefers the reply address the Stream message carried, and falls back to a group robot when it fails', async () => {
@@ -99,7 +101,7 @@ it('prefers the reply address the Stream message carried, and falls back to a gr
   const host = hostWith(config)
   const channel = { ...dingtalkChannel('cid/A', 'msg1'), address: { conversationId: 'cid/A', messageId: 'msg1',
     sessionWebhook: 'https://example.test/hook', sessionWebhookExpiresAt: String(Date.now() + 60_000) } }
-  await expect(sendDingtalk(host, message({ channel }))).resolves.toBe('sent')
+  await expect(sendDingtalk(host, message({ channel }))).resolves.toEqual({ status: 'sent', by: 'bot' })
   expect(urls[0]).toBe('https://example.test/hook')
   expect(urls[1]).toContain('access_token=tok')
 })
@@ -107,6 +109,78 @@ it('prefers the reply address the Stream message carried, and falls back to a gr
 it('refuses to send when no sender covers the conversation', async () => {
   const host = hostWith(DingtalkConfigSchema.parse({}))
   await expect(sendDingtalk(host, message())).rejects.toThrow(/No DingTalk sender covers conversation cid\/A/)
+})
+
+/** The `dws` envelope DingTalk prints when the robot is not in the group, as the CLI reports it. */
+const botRefusal = (message = 'business error: success=false (1)') => new CliError(message, 1, 1, {
+  retryable: false, reason: 'business_error', traceId: 'trace-bot', errorCode: '1001',
+  errorMessage: '错误描述: robot 不存在；解决方案:请确认 robotCode 是否正确' })
+/** A Source context whose dws answers `run` with the given outcome, recording every argv it was called with. */
+const dwsHost = (config: unknown, run: (args: string[]) => Promise<string>) => {
+  const calls: string[][] = []
+  const commands = { run: vi.fn(async (_cli: string, args: string[]) => { calls.push(args); return await run(args) }) }
+  return { host: { commands: commands as unknown as Commands, config: <C,>() => config as C }, calls, commands }
+}
+const dwsConfig = (fallback: 'operator' | 'never' = 'operator') => DingtalkConfigSchema.parse({ streamRobotCode: 'robot-code',
+  replyFallback: fallback })
+
+it('sends once as the operator after the robot is permanently refused, and records who spoke', async () => {
+  const { host, calls } = dwsHost(dwsConfig(), async args => { if (args.includes('send-by-bot')) throw botRefusal(); return '{}' })
+  await expect(sendDingtalk(host, message())).resolves.toEqual({ status: 'sent', by: 'operator' })
+  // The robot tried once, then the operator identity: no third attempt, and the body is the operator command's.
+  expect(calls).toHaveLength(2)
+  expect(calls[0]).toContain('send-by-bot')
+  expect(calls[1]).toEqual(expect.arrayContaining(['send', '--conversation-id', 'cid/A', '--content']))
+  expect(calls[1]).not.toContain('send-by-bot')
+  expect(calls[1]!.at(-1)).toContain('工单已完成')
+})
+
+it('ends as failed without falling back when the operator identity is not allowed', async () => {
+  const { host, calls } = dwsHost(dwsConfig('never'), async () => { throw botRefusal() })
+  const outcome = await sendDingtalk(host, message())
+  expect(calls).toHaveLength(1)
+  expect(outcome.status).toBe('failed')
+  if (outcome.status !== 'failed') throw new Error('expected a failed outcome')
+  expect(outcome.failure.code).toBe('robotMissing')
+  expect(outcome.failure.reason.zh).toContain('机器人不在这个群')
+  expect(outcome.failure.reason.en).toContain('not in this chat')
+  expect(outcome.failure.reason.zh).toContain('trace_id: trace-bot')
+  expect(outcome.failure.errorCode).toBe('1001')
+})
+
+it('records both errors when the operator identity cannot send either', async () => {
+  const operatorRefusal = new CliError('not signed in', 401, 1, { retryable: false, reason: 'auth', traceId: 'trace-operator' })
+  const { host, calls } = dwsHost(dwsConfig(), async args => {
+    if (args.includes('send-by-bot')) throw botRefusal()
+    throw operatorRefusal
+  })
+  const outcome = await sendDingtalk(host, message())
+  expect(calls).toHaveLength(2)
+  if (outcome.status !== 'failed') throw new Error('expected a failed outcome')
+  expect(outcome.failure.code).toBe('operatorFailed')
+  expect(outcome.failure.reason.zh).toContain('机器人不在这个群')
+  expect(outcome.failure.reason.zh).toContain('改用你本人身份发送也失败了')
+  expect(outcome.failure.reason.en).toContain('trace_id: trace-bot')
+  expect(outcome.failure.reason.en).toContain('trace_id: trace-operator')
+  expect(outcome.failure.fallback).toMatchObject({ detail: 'not signed in', traceId: 'trace-operator' })
+})
+
+it('sends once as the bot when the bot succeeds, and never reaches the operator identity', async () => {
+  const { host, calls } = dwsHost(dwsConfig(), async () => '{}')
+  await expect(sendDingtalk(host, message())).resolves.toEqual({ status: 'sent', by: 'bot' })
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toContain('send-by-bot')
+})
+
+it('keeps a transient send failure for the Outbox to retry instead of ending it', async () => {
+  const transient = new CliError('business error: success=false (1)', 1, 1, { retryable: true, reason: 'server_error', traceId: 'trace-t' })
+  const { host, calls } = dwsHost(dwsConfig(), async () => { throw transient })
+  await expect(sendDingtalk(host, message())).rejects.toBeInstanceOf(DwsError)
+  expect(calls).toHaveLength(1)
+  // A timeout leaves no envelope at all, so it stays retryable too.
+  const timeout = { host: { commands: { run: vi.fn(async () => { throw new Error('dws timed out after 90 s') }) } as unknown as Commands,
+    config: <C,>() => dwsConfig() as C } }
+  await expect(sendDingtalk(timeout.host, message())).rejects.toThrow('dws timed out after 90 s')
 })
 it('flattens the rich text a mention arrives in, and keeps a plain text body', () => {
   const rich = StreamMessageSchema.parse({ msgId: 'm1', conversationId: 'cid/A', createAt: 1, msgtype: 'richText',
@@ -210,7 +284,7 @@ it('posts through the robot that names no group for every conversation that has 
   const calls: string[] = []
   vi.stubGlobal('fetch', async (url: string) => { calls.push(url); return { ok: true, json: async () => ({ errcode: 0 }) } as Response })
   const config = DingtalkConfigSchema.parse({ bots: [{ token: 'default-token' }] })
-  await expect(sendDingtalk(hostWith(config), message())).resolves.toBe('sent')
+  await expect(sendDingtalk(hostWith(config), message())).resolves.toEqual({ status: 'sent', by: 'bot' })
   expect(calls[0]).toContain('access_token=default-token')
 })
 
@@ -218,7 +292,7 @@ it('prefers the robot that names the conversation over the one that names none',
   const calls: string[] = []
   vi.stubGlobal('fetch', async (url: string) => { calls.push(url); return { ok: true, json: async () => ({ errcode: 0 }) } as Response })
   const config = DingtalkConfigSchema.parse({ bots: [{ token: 'default-token' }, { token: 'group-token', conversationId: 'cid/A' }] })
-  await expect(sendDingtalk(hostWith(config), message())).resolves.toBe('sent')
+  await expect(sendDingtalk(hostWith(config), message())).resolves.toEqual({ status: 'sent', by: 'bot' })
   expect(calls[0]).toContain('access_token=group-token')
 })
 
