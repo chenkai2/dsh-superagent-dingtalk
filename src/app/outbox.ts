@@ -1,4 +1,5 @@
 /** Reliable outbound message delivery backed by persistent receipts and retried reply effects. */
+import type { Context } from '@deepseek-ai/cordis'
 import type { OutboundMessage, Outbox as OutboxPort, ReplyStatus } from '../core/index.ts'
 import type { Commands } from '../infra/commands.ts'
 import { checkedImText } from '../infra/text.ts'
@@ -11,13 +12,14 @@ export interface OutboxHost {
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
   readonly commands: Commands
+  readonly logger: Pick<Context['logger'], 'warn' | 'info'>
   paused(): boolean
 }
 
 /**
  * Persists outbound channel messages as receipts and delivers them sequentially through `Effects` and `SourceRegistry`.
  * Implements the core `Outbox` port for `Engine` and source contexts, ensuring per-conversation ordering for each ticket until an earlier message fails repeatedly.
- * Messages wait while processing is paused or their source is unavailable, and settle as dropped when the target conversation is ignored or gone.
+ * Messages wait while processing is paused or their source is unavailable, settle as dropped when the target conversation is ignored or gone, and settle as failed when a permanent refusal ends delivery, so no refusal is retried forever.
  */
 export class Outbox implements OutboxPort {
   constructor(private readonly host: OutboxHost) {
@@ -37,7 +39,7 @@ export class Outbox implements OutboxPort {
   }
   sent(): Promise<void> { return this.host.effects.idle('reply') }
   private async deliver(id: string): Promise<void> {
-    const { store, sources, commands } = this.host
+    const { store, sources, commands, logger } = this.host
     const receipt = store.receipts.get(id)
     if (receipt?.status !== 'pending') return
     if (!sources.instance(receipt.channel.source)?.enabled) throw new Later('The Source is off or not installed')
@@ -47,6 +49,15 @@ export class Outbox implements OutboxPort {
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     const result = await sources.send(receipt, commands)
     if (result === 'waiting') throw new Later('The Source is not installed')
-    store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
+    if (result.status === 'failed') {
+      logger.warn('dsh-superagent could not deliver message %s to %s: %s', receipt.id, receipt.channel.thread, result.failure.detail)
+      store.receipts.fail(receipt, result.failure)
+      return
+    }
+    if (result.status === 'gone') { store.receipts.settle(receipt, 'channelGone'); return }
+    // A reply sent as the operator after the bot refused is recorded as such: the panel and the log keep who spoke.
+    if (result.by === 'operator') logger.info('dsh-superagent delivered message %s to %s as the operator, after the bot could not post',
+      receipt.id, receipt.channel.thread)
+    store.receipts.settle(receipt, 'sent', result.by)
   }
 }

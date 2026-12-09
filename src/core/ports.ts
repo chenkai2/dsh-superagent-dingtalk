@@ -83,8 +83,8 @@ export interface Executor {
  */
 export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string
   purpose?: 'acknowledgement' | 'answer' | 'result' | 'attention' | 'decline' }
-/** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */
-export type ReplyStatus = 'pending' | 'sent' | 'dropped'
+/** A queued message waits (`pending`), went out (`sent`), was dropped because its conversation can never receive it (`dropped`), or ended failed when a permanent refusal met no fallback (`failed`). */
+export type ReplyStatus = 'pending' | 'sent' | 'dropped' | 'failed'
 /** The messages queued for Channels; the Engine queues them inside its commands, and a sender delivers them later. */
 export interface Outbox {
   /** Queue a message idempotently; an id queued before keeps its first message. */

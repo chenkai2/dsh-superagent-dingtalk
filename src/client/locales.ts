@@ -126,6 +126,7 @@ const TEXT = {
   actionOpenSources: ['去打开来源', 'Turn on a Source'],
   problemPaused: ['处理已暂停：不开始新的评估，不派工，不发送回复', 'Processing paused: no new Evals, Assignments or replies'],
   problemReply: ['{source} 回复发送失败（已重试 {attempts} 次）', '{source} reply failing (retried {attempts} times)'],
+  problemReplyFailed: ['{source} 有 {count} 条消息没能发出：{reason}', '{source} could not deliver {count} message(s): {reason}'],
   problemRuntime: ['运行异常：{name}', '{name} failing'],
   problemEvalUnavailable: ['评估未完成：{thread}', 'Eval unavailable: {thread}'],
   sourceErrorHint: ['来源会在每次轮询时自动重试。持续出现时检查网络和该来源的登录状态。', 'The Source retries on every poll. If this persists, check the network and the Source\'s sign-in.'],

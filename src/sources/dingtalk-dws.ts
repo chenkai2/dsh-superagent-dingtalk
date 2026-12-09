@@ -1,6 +1,6 @@
-/** Reads DingTalk conversations through the official `dws` CLI acting as the operator, and sends as a group bot. */
+/** Reads DingTalk conversations through the official `dws` CLI acting as the operator, and sends as a group bot or the operator. */
 import { z } from 'zod'
-import { validItems, type Commands } from '../infra/commands.ts'
+import { CliError, validItems, type Commands } from '../infra/commands.ts'
 import { DwsMessageSchema, type DwsMessage } from './dingtalk-trigger.ts'
 
 /** `dws chat message list` prints the page and its completeness; `messages` is what this Source reads. */
@@ -35,6 +35,40 @@ export async function readDwsPage(commands: Commands, cli: string, conversationI
   return { messages: validItems(DwsMessageSchema, page.messages), hasMore: page.hasMore }
 }
 
+/** What `dws` said when a send failed: whether a retry can help, and the server's own diagnosis. */
+export interface DwsFailure {
+  /** False when the server says no retry can succeed; an output that does not say stays retryable. */
+  retryable: boolean
+  /** The server's failure class, such as `business_error`. */
+  reason?: string
+  /** The server's trace ID, which its support asks for. */
+  traceId?: string
+  /** DingTalk's business error code, such as `1001`. */
+  errorCode?: string
+  /** DingTalk's own explanation, such as the missing robot. */
+  errorMessage?: string
+  /** The robot is absent from the conversation, or its RobotCode names no robot. */
+  robotMissing: boolean
+}
+/** A `dws` send failure that says whether retrying can help, unlike a timeout or a killed process. */
+export class DwsError extends Error {
+  constructor(message: string, readonly failure: DwsFailure) { super(message) }
+}
+/**
+ * Reads a failed `dws` command as a send failure. A command that never reached the server (a timeout, a missing
+ * binary) keeps its own error, so the Outbox retries it as before.
+ */
+function dwsError(error: unknown): unknown {
+  if (!(error instanceof CliError)) return error
+  const { retryable, reason, traceId, errorCode, errorMessage } = error.detail
+  const said = `${errorMessage ?? ''} ${error.message}`
+  return new DwsError(error.message, {
+    retryable: retryable !== false,
+    ...reason ? { reason } : {}, ...traceId ? { traceId } : {}, ...errorCode ? { errorCode } : {}, ...errorMessage ? { errorMessage } : {},
+    robotMissing: errorCode === '1001' || /robot/i.test(said) && /(不存在|not exist|not found)/i.test(said),
+  })
+}
+
 /**
  * Sends a message as a group bot through the DingTalk OpenAPI, so the message is signed by the bot rather than the operator.
  * @param commands The deployment's command runner.
@@ -43,10 +77,30 @@ export async function readDwsPage(commands: Commands, cli: string, conversationI
  * @param conversationId The target conversation.
  * @param title The message title the client shows above the body.
  * @param text The Markdown body.
- * @throws CliError when the CLI refuses, such as a robot the group does not contain.
+ * @throws DwsError when the CLI refuses, carrying whether a retry can help and the server's trace.
  */
 export async function sendDwsBot(commands: Commands, cli: string, robotCode: string, conversationId: string, title: string,
   text: string): Promise<void> {
-  await commands.run(cli, ['chat', 'message', 'send-by-bot', '--robot-code', robotCode,
-    '--conversation-id', conversationId, '--title', title.slice(0, 64), '--text', text])
+  try {
+    await commands.run(cli, ['chat', 'message', 'send-by-bot', '--robot-code', robotCode,
+      '--conversation-id', conversationId, '--title', title.slice(0, 64), '--text', text])
+  } catch (error) { throw dwsError(error) }
+}
+
+/**
+ * Sends a message as the operator, the identity `dws` is signed in as. A robot that cannot post still leaves this
+ * path open, and the message body is unchanged, so a reader sees only the words the agent would have sent.
+ * @param commands The deployment's command runner.
+ * @param cli The `dws` command name or absolute path.
+ * @param conversationId The target conversation.
+ * @param title The message title the client shows above the body.
+ * @param text The Markdown body.
+ * @throws DwsError when the CLI refuses, carrying whether a retry can help and the server's trace.
+ */
+export async function sendDwsOperator(commands: Commands, cli: string, conversationId: string, title: string,
+  text: string): Promise<void> {
+  try {
+    await commands.run(cli, ['chat', 'message', 'send', '--conversation-id', conversationId,
+      '--title', title.slice(0, 64), '--content', text])
+  } catch (error) { throw dwsError(error) }
 }

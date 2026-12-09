@@ -49,6 +49,11 @@ export const DingtalkConfigSchema = z.object({
   /** The operator's `dws` CLI, which reads a conversation as the operator. */
   dwsEnabled: z.boolean().default(true),
   dwsCli: z.string().trim().min(1).default('dws'),
+  /**
+   * Who signs a reply whose bot cannot post: the operator's own `dws` identity, or nobody (the message ends failed).
+   * DingTalk offers no way to add a bot to a group for it, so a group without the robot would otherwise never hear back.
+   */
+  replyFallback: z.enum(['operator', 'never']).default('operator'),
   dwsPollSeconds: z.number().int().min(10).max(3600).default(60),
   dwsPageSize: z.number().int().min(1).max(100).default(50),
   /** Robot display names whose `@name` in a message counts as addressing the agent; only a history read needs them. */

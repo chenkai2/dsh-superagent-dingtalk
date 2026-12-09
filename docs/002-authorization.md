@@ -110,6 +110,12 @@ A saved rule set belongs to its operator: an upgrade keeps the rules it stores, 
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 
+## Reply identity
+
+A Channel normally speaks as the bot its Source configured, so a reply is never attributed to the operator. When that bot is permanently refused — DingTalk answers `retryable: false`, for example because the robot is not in the group or its RobotCode is wrong — the DingTalk Source may send the same message once more as the operator, when `replyFallback` is `operator` (the default). `replyFallback: never` ends the message as failed instead.
+
+The fallback changes the signer, not the words: the body is the same Markdown and carries no claim about who sent it. The receipt records `deliveredBy` (`bot` or `operator`), and a failed receipt keeps the actionable reason, the server's error code and `trace_id`. A permanent refusal is attempted once and settles as `failed`; transient failures (the network, a timeout, a 5xx, or `retryable: true`) keep the Outbox's retries. The overview coalesces terminal failures by conversation and cause, so a backlog reports one problem rather than one per message.
+
 ## Policy version
 
 Rules, accept mode and each Source's Policy form the Policy version. Every Mandate records the version under which it was accepted.

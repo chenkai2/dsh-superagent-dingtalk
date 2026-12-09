@@ -76,15 +76,40 @@ export interface SourcePolicyPart<P extends Record<string, unknown>> {
 export interface ChannelLink { url: string; label: Localized; triggerId?: string }
 /** Deployment links a Channel may use; `dingtalk` maps a conversation id to a web address when the deployment knows one. */
 export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'feishu'>> & { dingtalk?: Record<string, string> }
+/** Which identity signed a message that went out: the configured bot, or the operator's own account. */
+export type DeliverySender = 'bot' | 'operator'
+/**
+ * A refusal no retry can fix, kept on the receipt so the panel and the log can name the cause instead of counting
+ * attempts forever. `reason` is the actionable sentence a person reads, in both languages; `detail` says the same in
+ * English for the log and API readers.
+ */
+export interface SendFailure {
+  /** Stable cause the panel switches on: a robot the conversation does not contain (or a wrong RobotCode), any other permanent refusal, or a refused operator fallback. */
+  code: 'robotMissing' | 'permanent' | 'operatorFailed'
+  reason: Localized
+  detail: string
+  /** The trace ID of the failed bot call, which DingTalk support asks for. */
+  traceId?: string
+  /** DingTalk's business error code of the failed bot call, such as `1001`. */
+  errorCode?: string
+  /** What the operator-identity fallback reported when it was tried and also failed. */
+  fallback?: { detail: string; traceId?: string; errorCode?: string }
+}
+/** What became of one outbound message: who sent it, that the target can never receive it, or why sending ended. */
+export type SendOutcome =
+  | { status: 'sent'; by: DeliverySender }
+  | { status: 'gone' }
+  | { status: 'failed'; failure: SendFailure }
 /** Outbound messaging adapter for a source kind's threads. */
 export interface SourceChannel<C> {
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */
   allowed?(address: Record<string, string>, config: C): boolean
   /**
-   * Sends a message idempotently by ID; returns `'gone'` when the target conversation no longer accepts replies.
+   * Sends a message idempotently by ID; answers `sent` with the identity that signed it, `gone` when the target
+   * conversation no longer accepts replies, or `failed` when a permanent refusal ended delivery and a retry cannot help.
    * @throws when delivery failed but may succeed on a later retry.
    */
-  send(host: Pick<SourceContext, 'commands' | 'config'>, message: OutboundMessage): Promise<'sent' | 'gone'>
+  send(host: Pick<SourceContext, 'commands' | 'config'>, message: OutboundMessage): Promise<SendOutcome>
   /** Returns the URL and label for `address`; `url` is empty when `links` lack the required deployment info. */
   link(address: Record<string, string>, links: ChannelLinks): ChannelLink
 }

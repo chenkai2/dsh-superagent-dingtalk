@@ -1,9 +1,10 @@
 /** Overview view: active system problems, tickets awaiting human action, executor load, and 24-hour trigger flow. */
 import { reasonText, ticketStage, type Decision, type Thread } from '../../core/index.ts'
 import type { Health } from '../../sources/host.ts'
+import type { Localized } from '../../sources/kind.ts'
 import type { SetupProblem } from '../../setup.ts'
 import { anyoneAllowed } from '../../policy.ts'
-import type { Store } from '../store.ts'
+import type { Receipt, Store } from '../store.ts'
 import { awaitingEval, dayAgo, newestFirst, ownersOf, snapshot, threadSummary, type ViewHost } from './records.ts'
 import { sourceHealth, type HealthMap } from './sources.ts'
 import { ticketRow, type ExecutorLoad } from './tickets.ts'
@@ -30,6 +31,47 @@ export function evalsHealth(store: Store, now = Date.now()): Health {
   const latest = open[0]!.decision
   return { state: 'error', at: latest.at, detail: `${open.length} Eval(s) unavailable in the last hour without a later judgement; `
     + `the latest on ${latest.threadKey}: ${reasonText(latest.reason)}` }
+}
+/** One failed reply as the problem list shows it: a retrying message, or a coalesced group of messages that ended failed. */
+interface OutgoingProblem {
+  id: string
+  channel: Receipt['channel']
+  text: string
+  attempts: number
+  error: string
+  /** How many messages this line stands for: one per retrying message, or every message of the conversation with the same permanent cause. */
+  count: number
+  /** The actionable sentence of a terminal failure, which the panel shows instead of the raw error. */
+  reason?: Localized
+  traceId?: string
+  errorCode?: string
+  terminal?: true
+}
+/**
+ * The outbound problems the overview lists. A permanent failure repeats for every message of one conversation, so those
+ * are coalesced by conversation and cause, keeping the newest one's reason and trace: one line per real problem, not one
+ * per queued message. Retrying failures are coalesced the same way, so a backlog reports its cause once.
+ */
+function outgoingProblems(store: Store): OutgoingProblem[] {
+  const found = new Map<string, OutgoingProblem>()
+  for (const item of store.read.failingReplies()) {
+    const key = `${item.channel.thread}\u0000${item.error}`
+    const existing = found.get(key)
+    if (existing) { existing.count++; existing.attempts = Math.max(existing.attempts, item.attempts); continue }
+    found.set(key, { id: item.id, channel: item.channel, text: preview(item.text), attempts: item.attempts, error: item.error, count: 1 })
+  }
+  // Newest first, so the line a person reads carries the newest trace of its conversation and cause.
+  for (const item of store.read.failedReplies()) {
+    const { failure } = item
+    if (!failure) continue
+    const key = `failed\u0000${item.channel.thread}\u0000${failure.code}`
+    const existing = found.get(key)
+    if (existing) { existing.count++; continue }
+    found.set(key, { id: item.id, channel: item.channel, text: preview(item.text), attempts: 0, error: failure.detail, count: 1,
+      reason: failure.reason, terminal: true, ...failure.traceId ? { traceId: failure.traceId } : {},
+      ...failure.errorCode ? { errorCode: failure.errorCode } : {} })
+  }
+  return [...found.values()]
 }
 /**
  * Builds the operator overview: active system problems, tickets awaiting human action, executor load, and 24-hour trigger flow.
@@ -60,9 +102,7 @@ export function overview(host: ViewHost, health: HealthMap, policyVersionValue: 
       .map(thread => ({ kind: 'eval-overdue' as const, thread: threadSummary(view, thread) })),
     ...unjudged(store, since).map(({ thread, decision }) => ({ kind: 'eval-unavailable' as const, decisionId: decision.id,
       thread: threadSummary(view, thread), reason: decision.reason, triggerId: decision.triggerIds[0] ?? '' })),
-    ...store.read.failingReplies().map(item => ({ kind: 'outgoing' as const, outgoing: { id: item.id, channel: item.channel,
-      text: preview(item.text),
-      attempts: item.attempts, error: item.error } })),
+    ...outgoingProblems(store).map(outgoing => ({ kind: 'outgoing' as const, outgoing })),
   ]
   const open = store.tickets.open().sort(newestFirst)
   const stats = Object.values(store.read.triggerStats(since))
