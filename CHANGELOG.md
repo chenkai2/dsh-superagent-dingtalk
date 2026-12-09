@@ -3,6 +3,20 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.46 — 2026-12-09
+
+### Fixed
+
+- **回复发不出去时无限重试**：钉钉对「机器人不在这个群」返回 `business error: success=false`（`errorCode 1001`）
+  并标明 `retryable: false`，但 outbox 仍按可重试处理，结果同一条消息重试 21 次、面板堆出十几条同样的问题。
+  现在**非可重试的失败只尝试一次**，落 `failed` 终态并移除重试任务；可重试的（网络、超时、5xx）行为不变。
+- **失败原因不可读**：现在给出可执行的说明与证据，例如
+  「机器人不在这个群，或应用的 RobotCode 不正确：请把机器人加进该群，并核对应用信息里的 RobotCode（errorCode 1001，trace_id: …）」。
+  同一会话的同类失败在面板聚合为一条（带条数），不再刷屏。
+- **机器人发不出去就只能等死**：机器人在群里发不出来时，**自动改用本人身份（`dws`）补发一次**，正文不变，
+  receipt 记 `deliveredBy: bot | operator`。可用设置 `replyFallback: 'operator' | 'never'` 关闭（默认 `operator`）。
+  机器人与本人身份都失败时，两个错误与两个 trace 一并记录，落终态，不再重试。
+
 ## 0.0.45 — 2026-12-08
 
 ### Fixed
