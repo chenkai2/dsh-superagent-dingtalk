@@ -59,6 +59,7 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 
 - 回复**默认**走机器人身份（`sendType: robot`）；只有机器人被永久拒绝、且 `replyFallback` 开着时，才用 `dws chat message send` 以你本人身份补发一次（`sendType: user` + `messageAiSendFlag`），正文不变、回执记 `deliveredBy`；
 - 历史读取时，带 `messageAiSendFlag` 的消息**直接跳过**，避免把自己的话读成新指令——操作者身份的回退由这条规则兜底；
+- **`dws --fields` 必须列上 `messageAiSendFlag`**：钉钉只返回被请求的字段，漏掉它时守卫读到的是 `undefined`，「跳过自己的话」会静默失效（`src/sources/dingtalk-dws.ts` 的 `FIELDS` 有测试钉住）；
 - 实测限制：Stream 回调的报文里**没有**这个字段，只有 `dws chat message list` 有；轮询路径有结构化的双重保护。
 
 ### 打开它
