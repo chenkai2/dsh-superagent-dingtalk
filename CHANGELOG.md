@@ -3,6 +3,15 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## 0.0.47 — 2026-12-11
+
+### Fixed
+
+- **AI 代发的回执被读回成新请求**：历史轮询的守卫（`ingestible`）本来会跳过带 `messageAiSendFlag` 的消息，
+  但 `dws chat message list` 只返回 `--fields` 点名的字段，而这份清单里没有它 —— 于是守卫读到 `undefined` 恒为真，
+  一条正文含派活标记的 AI 回执被当成新需求建了单。现在请求该字段，并以两条测试钉住完整链路：
+  ① 读取必须点名该字段；② 同一页里带标记的消息不进 Trigger、真人的消息照常进。
+
 ## 0.0.46 — 2026-12-09
 
 ### Fixed
