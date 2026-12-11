@@ -2,13 +2,13 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { sendDingtalk } from '../src/sources/dingtalk-channel.ts'
-import { DwsError } from '../src/sources/dingtalk-dws.ts'
+import { DwsError, readDwsPage } from '../src/sources/dingtalk-dws.ts'
 import { CliError, type Commands } from '../src/infra/commands.ts'
 import { DingtalkConfigSchema } from '../src/sources/dingtalk-config.ts'
 import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import { enrolGroup, enrolmentCommand } from '../src/sources/dingtalk-enrol.ts'
 import { refreshGroupNames, rememberGroup } from '../src/sources/dingtalk-groups.ts'
-import { ingestible, readFrom } from '../src/sources/dingtalk-loops.ts'
+import { ingestible, readFrom, runDingtalk } from '../src/sources/dingtalk-loops.ts'
 import { describePerson, enrichPeople, idForm, knownBots, searchContacts } from '../src/sources/dingtalk-people.ts'
 import { streamInput } from '../src/sources/dingtalk-stream.ts'
 import { addressedTo, StreamMessageSchema, dingtalkChannel, dingtalkTime, dingtalkTrigger, dingtalkTriggerId, streamText }
@@ -472,4 +472,40 @@ it('tells the forms a member ID arrives in apart, and saves the plainest one the
   expect(describePerson(known([open], { dept: '运营研发部', deptPath: '新浪集团-微博-运营研发部' })))
     .toMatchObject({ shown: '…YLhmt', facts: [{ kind: 'dept', value: '运营研发部',
       hint: '新浪集团-微博-运营研发部' }] })
+})
+
+it('asks dws for the AI-send flag, because the guard cannot see a field the read never requests', async () => {
+  const calls: string[][] = []
+  const commands = { run: async (_cli: string, args: string[]) => { calls.push(args); return '{"messages":[],"hasMore":false}' } }
+  await readDwsPage(commands as unknown as Commands, 'dws', 'cid/A', undefined, 10)
+  const fields = calls[0]![calls[0]!.indexOf('--fields') + 1]!
+  // The flag that separates the agent's own messages from the operator's: without it `ingestible` sees `undefined`.
+  expect(fields.split(',')).toContain('messageAiSendFlag')
+})
+
+it('does not turn a history page the AI wrote back into a request', async () => {
+  const controller = new AbortController()
+  const received: string[] = []
+  const page = JSON.stringify({ hasMore: false, messages: [
+    { messageId: 'msg-human', createTime: '2026-12-10 16:20:00', sender: '陈凯', senderId: 'DXiPuser',
+      sendType: 'user', text: '@陈凯 看一下这个' },
+    { messageId: 'msg-agent', createTime: '2026-12-10 16:28:24', sender: '陈凯', senderId: 'DXiPuser',
+      sendType: 'user', text: '所以 @陈凯 就等于 @机器人', messageAiSendFlag: 'DWS' },
+  ] })
+  const host = {
+    commands: { run: async (cli: string, args: string[]) => {
+      if (args.includes('list')) return page
+      if (args.includes('send') || args.includes('send-by-bot')) return '{}'
+      // Version probes and other reads answer harmlessly; the poll only needs the list page.
+      return cli ? '{}' : '{}'
+    } } as unknown as Commands,
+    config: <C,>() => DingtalkConfigSchema.parse({ dwsEnabled: true, dwsPollSeconds: 10,
+      groups: [{ conversationId: 'cid/A', name: 'A' }], mentionNames: [{ name: '陈凯' }] }) as C,
+    state: { get: () => '2026-12-10T08:00:00.000Z', set: () => {}, delete: () => {} },
+    receive: async (trigger: { text: string }) => { received.push(trigger.text); controller.abort() },
+    report: () => {}, chat: () => ({}), logger: { info: () => {}, warn: () => {}, error: () => {} },
+  }
+  await runDingtalk(host as never, controller.signal)
+  // The person's own words still become a request; the AI's own receipt does not.
+  expect(received).toEqual(['@陈凯 看一下这个'])
 })

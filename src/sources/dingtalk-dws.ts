@@ -14,8 +14,14 @@ export function dwsTime(instant: string): string {
   return shifted.toISOString().slice(0, 19).replace('T', ' ')
 }
 
-/** The message fields this Source reads; `sendType` is what separates a person from a robot. */
-const FIELDS = 'messageId,createTime,sender,senderId,senderOpenDingTalkId,sendType,text'
+/**
+ * The message fields this Source reads.
+ *
+ * `sendType` separates a person from a robot, and `messageAiSendFlag` marks a message an AI tool sent through the operator's
+ * own account. The flag only comes back when it is requested, so dropping it here silently disables `ingestible`, and the
+ * agent then reads its own replies as new requests.
+ */
+const FIELDS = 'messageId,createTime,sender,senderId,senderOpenDingTalkId,sendType,text,messageAiSendFlag'
 
 /**
  * One page of a conversation's messages newer than `since`, oldest first.
