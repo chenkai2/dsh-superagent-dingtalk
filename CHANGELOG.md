@@ -18,6 +18,20 @@ so a version here without a link is one whose release was superseded before publ
 - `@deepseek-ai/schemastery` 提到 `3.20.0-alpha.4`、`@deepseek-ai/dsh-mcp-client` 提到 `0.3.0-alpha.1`，与 DSH 0.3.0 一致，
   避免同一进程里出现两份 schemastery。
 
+## 0.0.48 — 2026-12-12
+
+### Changed
+
+- **适配 DSH 0.3.0-alpha.1**，`engines.dsh` 收窄为 `^0.3.0-alpha.1`（不再支持 0.2.x：下面的接口在 0.2.x 不存在）。
+  - `ModelCatalog` 从 `dsh-api-session-controller/types` 移到 `dsh-api-settings-controller/types`，并把后者显式声明为依赖。
+  - `sessionController.inspect(id)` 已删除：工单 transcript 改为用 `events({address}, signal)` **逐页读到底**再拼接，
+    `ticket/<id>/message/<n>` 的下标仍是日志位置；调用方未给 `signal` 时用 60 秒超时兜底。
+  - `tools.schemas(scope)` → `tools.getAll(scope)`（worker 的 MCP 挂载检查）。
+  - `ModelSelectionRef` → `ModelSelection`；`ConfigFormSnapshot.mode` 随 0.3.0 移除 memory 模式而去掉对应分支
+    （不可写仍显示只读，`unavailable` 仍表示正在重启）。
+  - 依赖跟随宿主：`schemastery` → `3.20.0-alpha.4`、`dsh-mcp-client` devDep → `0.3.0-alpha.1`；
+    新增 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`，否则 pnpm 11 的 `--frozen-lockfile` 会拒绝 lockfile。
+
 ## 0.0.47 — 2026-12-11
 
 ### Fixed

@@ -2,7 +2,7 @@
   "name": "@chenkai114/dsh-superagent-dingtalk",
   "author": "chenkai2",
   "license": "MIT",
-  "version": "0.0.47",
+  "version": "0.0.48",
   "description": "DingTalk source for dsh-superagent: reads configured groups through the official dws CLI, receives messages addressed to an application robot over Stream, and replies as a bot.",
   "type": "module",
   "main": "lib/index.js",
@@ -55,7 +55,7 @@
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.2.1-alpha.2 || ^0.3.0-alpha.1"
+    "dsh": "^0.3.0-alpha.1"
   },
   "packageManager": "pnpm@11.7.0",
   "dependencies": {
