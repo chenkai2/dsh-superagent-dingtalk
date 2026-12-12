@@ -660,11 +660,28 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(await read(`ticket/${ticket.id}/input/text:long`)).toMatchObject({ text: page.text })
   expect(await read(`ticket/${ticket.id}/inputs`, { offset: 20 })).toMatchObject({ items: expect.objectContaining({ length: 4 }), next_offset: null })
   expect(await read(details.assignments.items[0]!.report.read)).toMatchObject({ text: report(7).summary.slice(0, 4000) })
-  vi.mocked(h.controller.inspect).mockResolvedValueOnce({ events: [{ type: 'assistant/message', data: { message: { role: 'assistant',
-    content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } }] } as never)
+  vi.mocked(h.controller.events).mockResolvedValueOnce({ records: [{ type: 'event', event: { type: 'assistant/message', seq: 0, time: 0,
+    data: { message: { role: 'assistant', content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } } }],
+  hasMore: false, cursor: 0 } as never)
   const transcript = JSON.parse((await read(`ticket/${ticket.id}/transcript`) as { text: string }).text) as { preview: string; read: string }
   expect(transcript).toMatchObject({ preview: expect.stringMatching(/^I fixed the margin\./), read: `ticket/${ticket.id}/message/0` })
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
+})
+
+it('stitches a transcript longer than one history page, so a message index stays its log position', async () => {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const said = (text: string, seq: number) => ({ type: 'event', event: { type: 'assistant/message', seq, time: 0,
+    data: { message: { role: 'assistant', content: [{ type: 'text', text }] } } } })
+  // The newest page first, then the older one the exclusive cut asks for.
+  vi.mocked(h.controller.events)
+    .mockResolvedValueOnce({ records: [said('second', 4)], hasMore: true, cursor: 4 } as never)
+    .mockResolvedValueOnce({ records: [said('first', 1)], hasMore: false, cursor: 1 } as never)
+  const lines = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text.split('\n')
+    .map(line => JSON.parse(line) as { preview: string; read: string })
+  expect(lines.map(line => line.preview)).toEqual(['second', 'first'])
+  expect(lines.map(line => line.read)).toEqual([`ticket/${ticket.id}/message/1`, `ticket/${ticket.id}/message/0`])
+  // The older page is asked for below the oldest event already read, never for the same page again.
+  expect(vi.mocked(h.controller.events).mock.calls[1]![0]).toMatchObject({ beforeSeq: 4 })
 })
 
 it('reads a trigger once with the message it replies to and the messages around it on its thread, without the CI runs', async () => {

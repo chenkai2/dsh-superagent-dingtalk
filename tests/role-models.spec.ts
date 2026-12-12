@@ -1,25 +1,74 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { agentEvents, installModelSelection, type Agent, type ModelSelection, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { agentEvents, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import { SessionId, SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { initializeRoleModel } from '../src/app/role-models.ts'
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
+/** A Session log without a store: the appends, their snapshots and the latest request header these tests read. */
+function fakeSession(id: string): Session {
+  const events: SessionEvent[] = []
+  const lastHeader = () => events.findLast((event): event is Extract<SessionEvent, { type: 'request/header' }> =>
+    event.type === 'request/header')
+  const session = {
+    id: SessionId(id),
+    append: (type: string, data: unknown) => {
+      const event = { type, seq: SessionSeq(events.length), time: 0, data } as unknown as SessionEvent
+      events.push(event)
+      return event
+    },
+    snapshotEvents: () => events,
+    requestHeader: () => lastHeader()?.data.header,
+  }
+  return session as unknown as Session
+}
+/**
+ * The Agent's model control, folding the same events DSH's `modelSelection` projection folds: a recorded selection is the
+ * pending choice, a request header becomes the last used route and retires a matching pending choice. An unrecorded
+ * Session reads the live route its Agent was created with.
+ * @param session The Session holding the selections.
+ * @param live The route used before any selection or request is recorded.
+ * @returns The route the machine would use, and the recording a switch appends.
+ */
+function modelControl(session: Session, live: ModelSelection) {
+  const recorded = () => {
+    let lastUsed: ModelSelection | undefined
+    let pending: ModelSelection | undefined
+    for (const event of session.snapshotEvents()) {
+      if (event.type === 'model/selection') pending = event.data
+      else if (event.type === 'request/header') {
+        const { provider, model, reasoningEffort } = event.data.header.config
+        lastUsed = { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
+        if (pending?.provider === lastUsed.provider && pending.model === lastUsed.model
+          && pending.reasoningEffort === lastUsed.reasoningEffort) pending = undefined
+      }
+    }
+    return pending ?? lastUsed
+  }
+  return {
+    current: () => recorded() ?? live,
+    select: (next: ModelSelection) => { session.append('model/selection', next) },
+  }
+}
 async function fixture() {
-  const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)
+  const ctx = new Context(); contexts.push(ctx)
+  // SystemPrompt injects the Session projection registry; these tests assemble without a Session, so registering is all it needs.
+  ctx.reflect.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) } as never)
+  await ctx.plugin(SystemPrompt)
   const resolve = vi.fn(async value => value)
   const flush = vi.fn(async () => {})
   ctx.reflect.provide('llm', { resolveCallConfig: resolve })
   ctx.reflect.provide('sessionPersistence', { flush })
-  const session = Session.create(SessionId('role-model'))
-  const agent = { ctx, session } as Agent
-  const host: ModelSelectionRef = { get current() { return session.requestHeader()?.config ?? { provider: 'host', model: 'default', reasoningEffort: ReasoningEffortId('high') } }, assembled: undefined }
-  installModelSelection(ctx, host)
-  const request = () => agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal }, async () => ({ provider: 'seed', model: 'seed' }))
+  const session = fakeSession('role-model')
+  const model = modelControl(session, { provider: 'host', model: 'default', reasoningEffort: ReasoningEffortId('high') })
+  const agent = { ctx, session, model } as unknown as Agent
+  // The loop's own route for a step is the model control's current selection; listeners may then adjust controls.
+  const request = () => agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal },
+    async () => model.current())
   const record = (selection: ModelSelection) => { const event = session.append('request/header', { header: { config: selection }, reason: 'initial' }); ctx.emit('session/event', session, event) }
-  return { ctx, agent, host, resolve, flush, request, record }
+  return { ctx, agent, model, resolve, flush, request, record }
 }
 it('keeps prompt variables and initial routing on the role model without saving the host default', async () => {
   const { ctx, agent, request, record, flush } = await fixture()
@@ -36,11 +85,10 @@ it('keeps prompt variables and initial routing on the role model without saving 
   expect(await request()).toEqual(selected)
 })
 it('lets a later explicit selection win without changing the in-flight assembled step', async () => {
-  const { ctx, agent, host, request } = await fixture()
+  const { ctx, agent, request } = await fixture()
   await initializeRoleModel(ctx, agent, { provider: 'worker', model: 'one' })
   await ctx.systemPrompt.assemble()
   const manual = { provider: 'manual', model: 'two', reasoningEffort: ReasoningEffortId('low') }
-  Object.defineProperty(host, 'current', { value: manual, configurable: true })
   const event = agent.session.append('model/selection', manual); ctx.emit('session/event', agent.session, event)
   expect(await request()).toEqual({ provider: 'worker', model: 'one' })
   await ctx.systemPrompt.assemble()

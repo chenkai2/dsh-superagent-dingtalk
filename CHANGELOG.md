@@ -3,6 +3,21 @@
 All notable changes to `@chenkai114/dsh-superagent-dingtalk`. This project publishes from a GitHub Release,
 so a version here without a link is one whose release was superseded before publishing.
 
+## Unreleased
+
+### Changed
+
+- **适配 DeepSeek Harness 0.3.0-alpha.1**（只改接口，不改行为）：
+  - `ModelCatalog` 换包：`@deepseek-ai/dsh-api-session-controller/types` → `@deepseek-ai/dsh-api-settings-controller/types`；
+  - `sessionController.inspect(id).events` → `sessionController.events(address, signal)`：0.3.0 按消息分页返回，`transcript()`
+    现在逐页向前读取到日志开头，`ticket/<id>/message/<n>` 的下标仍是日志位置；
+  - `tools.schemas(scope)` → `tools.getAll(scope)`：worker 的 MCP 挂载检查沿用同一条判断；
+  - `ConfigFormSnapshot.mode`（`host` / `memory`）：0.3.0 删除了进程内设置模式，远端浏览器改用写回宿主的设置，因此去掉
+    `memory` 分支，不可写的命名空间仍显示为只读；
+  - `ModelSelectionRef` → `ModelSelection`，`AssembledSection` 补 `order`（测试侧同步）。
+- `@deepseek-ai/schemastery` 提到 `3.20.0-alpha.4`、`@deepseek-ai/dsh-mcp-client` 提到 `0.3.0-alpha.1`，与 DSH 0.3.0 一致，
+  避免同一进程里出现两份 schemastery。
+
 ## 0.0.47 — 2026-12-11
 
 ### Fixed

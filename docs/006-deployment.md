@@ -20,6 +20,7 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 
 ## Prerequisites
 
+- DeepSeek Harness `0.3.0-alpha.1` (see [Install](#install) for why 0.2.1 is not enough)
 - Node.js 22.19+ or 24+, pnpm, git 2.32+, Python 3.8+ and tmux
 - GitHub CLI (`gh`) 2.48 or later. Source CLI fields must point to `gh` or `lark-cli` wrappers; the host relies on their subcommands and output formats.
 - A repository on github.com; GitHub Enterprise Server is not supported. Keep the local clone the project index reads: a Ticket's worktree is added from it, so it must exist and have a commit. Install `git-lfs` if that repository uses Git LFS.
@@ -73,7 +74,7 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.1-rc.3
+npm install -g @deepseek-ai/dsh@0.3.0-alpha.1
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm install && pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null
@@ -81,6 +82,13 @@ dsh plugin --profile superagent add "link:$PWD"
 ```
 
 The pinned version above is public; other versions must satisfy `engines.dsh` in `package.json`.
+
+The pin is the release this version is adapted to. DSH 0.3.0 moved three surfaces this bundle calls: the model catalog type
+now lives in `@deepseek-ai/dsh-api-settings-controller/types`, a Session's history is read page by page through
+`sessionController.events` instead of `sessionController.inspect`, and a tool registry lists its definitions through
+`tools.getAll` instead of `tools.schemas`. `engines.dsh` also accepts `0.2.1-alpha.2`, which lacks the last two calls: on
+such a host `ticket/<id>/transcript` reads and the worker MCP mount check fail, and `@deepseek-ai/schemastery` does not
+match. Upgrade DSH before installing this version.
 
 The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
 

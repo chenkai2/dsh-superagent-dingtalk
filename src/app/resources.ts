@@ -1,5 +1,5 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { readGithub } from '../sources/github-read.ts'
@@ -112,10 +112,36 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
-async function transcript(host: ResourceHost, ticketId: string) {
+/** Upper bound on one transcript read, which walks every page of the Session log. */
+const TRANSCRIPT_TIMEOUT_MS = 60_000
+/**
+ * Every event a ticket's Executor Session recorded, oldest first.
+ *
+ * DSH 0.3 reads this history one message-aligned page at a time, newest first, so the pages are stitched back together
+ * here and the `message/<n>` indexes stay the log positions they were before that read became paged.
+ * @param host The host carrying DSH's Session controller.
+ * @param ticketId The ticket whose Executor Session is read.
+ * @param signal Caller cancellation; a bounded timeout stands in when the caller passes none.
+ * @returns The Session's events in log order.
+ */
+async function transcript(host: ResourceHost, ticketId: string, signal?: AbortSignal) {
   const ticket = host.store.tickets.get(ticketId)
   if (!ticket) throw new UserError('unknownTicket')
-  return (await host.context.sessionController.inspect(workerSessionId(ticket) as SessionId)).events
+  const address = { kind: 'session', sessionId: workerSessionId(ticket) as SessionId } as const
+  const bounded = signal ?? AbortSignal.timeout(TRANSCRIPT_TIMEOUT_MS)
+  const events: SessionEvent[] = []
+  // Exclusive cut for the next older page; absent reads the newest page.
+  let beforeSeq: SessionLogOffset | undefined
+  for (;;) {
+    const page = await host.context.sessionController.events({ address, ...(beforeSeq === undefined ? {} : { beforeSeq }) }, bounded)
+    // A history page carries the Session's own events in wire form; the Host's pager casts them the other way.
+    events.unshift(...page.records.map(record => record.event as unknown as SessionEvent))
+    const oldest = page.records[0]?.event.seq
+    // A page that does not reach below the cut this read asked for cannot make progress, and repeating it would never end.
+    if (!page.hasMore || oldest === undefined || (beforeSeq !== undefined && oldest >= beforeSeq)) break
+    beforeSeq = SessionLogOffset(oldest)
+  }
+  return events
 }
 
 const ROUTES: readonly Route[] = [
@@ -272,7 +298,7 @@ const ROUTES: readonly Route[] = [
       if (message === undefined) throw new Error('Unknown ticket input')
       body = message
     } else if (section === 'message' && part && /^\d+$/.test(part)) {
-      const event = (await transcript(host, id))[Number(part)]
+      const event = (await transcript(host, id, read.signal))[Number(part)]
       const entry = event && transcriptEntry(event)
       if (!entry) throw new Error('Unknown transcript entry')
       body = JSON.stringify(entry)
@@ -284,7 +310,7 @@ const ROUTES: readonly Route[] = [
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
     else if (section === 'transcript') {
-      body = (await transcript(host, id)).flatMap((event, index) => {
+      body = (await transcript(host, id, read.signal)).flatMap((event, index) => {
         const entry = transcriptEntry(event)
         const said = entry?.message.content.map(block => block.type === 'text' ? block.text : `[${block.type}]`).join(' ') ?? ''
         return entry ? [{ type: entry.type, preview: preview(said).slice(0, 80), chars: JSON.stringify(entry).length,

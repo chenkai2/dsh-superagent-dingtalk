@@ -131,7 +131,7 @@ async function observeActivation(ctx: Context, agent: { ctx: Context }, name: st
     // A composition without a tool registry cannot answer the question, which is not the same fact as a connection that
     // registered nothing; only the second one is a failure to report.
     if (!tools) return
-    if (tools.schemas(scopeOf(agent.ctx)).some(tool => tool.name.startsWith(`mcp__${name}__`))) {
+    if (tools.getAll(scopeOf(agent.ctx)).some(tool => tool.name.startsWith(`mcp__${name}__`))) {
       clearWorkerMountFailure('mcp', name)
       return
     }
