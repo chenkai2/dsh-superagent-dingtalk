@@ -190,7 +190,7 @@ function recordingAgent(options: AgentOptions = {}) {
       sections.push(definition)
       return () => {}
     } }
-  const tools = { schemas: () => (options.tools ?? []).map(name => ({ name })) }
+  const tools = { getAll: () => (options.tools ?? []).map(name => ({ name })) }
   const activation = options.activation ?? (async () => {})
   const ctx = {
     systemPrompt,
@@ -475,6 +475,8 @@ async function announce(root: Context, ctx: Context, key: unknown, chosen: Worke
 it('shadows the inherited text in the worker scope alone, so the main Session keeps its MCP prompt', async () => {
   workerProfile([{ name: 'rea' }])
   const root = new Context()
+  // SystemPrompt injects the Session projection registry; these tests assemble without a Session, so registering is all it needs.
+  root.reflect.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) } as never)
   await root.plugin(SystemPrompt)
   const order = root.systemPrompt.getSectionOrder('MCP_SERVERS')
   root.systemPrompt.section({ name: 'mcp-resource-servers', order, text: '## MCP resource servers\n\nUse list_mcp_resources.' })
@@ -495,6 +497,8 @@ it('handles only the agent its dispatch names, never a sibling Session', async (
   // shadow the main Session's prompt and mount a second set of servers into it.
   workerProfile()
   const root = new Context()
+  // SystemPrompt injects the Session projection registry; these tests assemble without a Session, so registering is all it needs.
+  root.reflect.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) } as never)
   await root.plugin(SystemPrompt)
   const order = root.systemPrompt.getSectionOrder('MCP_SERVERS')
   root.systemPrompt.section({ name: 'mcp-resource-servers', order, text: '## MCP resource servers' })
