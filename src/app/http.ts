@@ -12,7 +12,7 @@ import { emptyProjectState, installProjectIndex, ProjectIndex, type LearnedAlias
 import { commandMissing, installedPlugins, profileMcpServers, resolveInstalledProfile, serverTarget,
   workerMountFailures } from './mcp-servers.ts'
 import { peopleView } from './people.ts'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
 import { policyVersion } from '../policy.ts'
