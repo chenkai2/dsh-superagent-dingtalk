@@ -4,6 +4,8 @@
 
 给 [DeepSeek Harness](https://www.deepseek.com/en/harness/) 加一条钉钉通道：在群里 @ 机器人派活，它自己开工作面、干活，再把结果以**机器人身份**发回原对话；需要你拍板时会发一条「需要你决定」，你回一句它就接着干。
 
+> **DSH 版本要求：`0.3.0-alpha.1`。** 本版本按 DSH 0.3.0 的接口适配（`ModelCatalog` 换到 `@deepseek-ai/dsh-api-settings-controller/types`、`sessionController.inspect` → `events`、`tools.schemas` → `getAll`、`ConfigFormSnapshot` 去掉 `mode`）。`package.json` 的 `engines.dsh` 仍写着 `^0.2.1-alpha.2 || ^0.3.0-alpha.1`，但 0.2.1 的宿主没有 `sessionController.events` 与 `tools.getAll`：装到 0.2.1 上时 `ticket/<id>/transcript` 读取与 worker 的 MCP 挂载检查会失败，`@deepseek-ai/schemastery` 也对不上。升级 DSH 到 `0.3.0-alpha.1` 再装本版本。
+
 ```sh
 dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 ```
