@@ -1,7 +1,7 @@
 /** Trigger ingestion, thread correlation, subscription fan-out, and evaluation queuing. */
 import { SourceNotReady } from './errors.ts'
 import { key } from './ids.ts'
-import { isoTime, liveTicket, threadKey } from './model.ts'
+import { askedTicket, isoTime, liveTicket, threadKey } from './model.ts'
 import type { Ticket, Trigger } from './model.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Tickets } from './tickets.ts'
@@ -56,8 +56,7 @@ export class Intake extends EnginePart {
     const explicit = trigger.addressed !== undefined && filter.fresh === true
     // A ticket that asked this person something is waiting for exactly this reply, so an unaddressed answer belongs to it
     // whether or not the thread holds other tickets: a person answers the question in front of them, not a routing problem.
-    const waiting = trigger.human ? [...reached].filter(([, entry]) => entry.ticket.attention !== undefined) : []
-    const answers = waiting.length === 1 ? waiting[0]![0] : undefined
+    const answers = trigger.human ? askedTicket(reached) : undefined
     // One ticket following the thread is exact. More than one makes the message ambiguous, and delivering it to all of them
     // makes every worker decide whether it is theirs; the assessment decides instead, and can tell which one it belongs to.
     const ambiguous = answers === undefined && filter.fresh === true && reached.size > 1

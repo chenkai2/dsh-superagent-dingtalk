@@ -380,6 +380,16 @@ export interface Execution {
 
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended
+/**
+ * The Ticket among those a message reached that had asked this person something, when exactly one had: a person answers the
+ * question in front of them, and two open questions leave the message to the assessment rather than to a guess.
+ * @param reached The Tickets a message reached, by id, each with the Ticket.
+ * @returns The id of the one Ticket that asked, or `undefined` when none or several did.
+ */
+export function askedTicket(reached: Iterable<readonly [string, { ticket: Pick<Ticket, 'attention'> }]>): string | undefined {
+  const asking = [...reached].filter(([, entry]) => entry.ticket.attention !== undefined)
+  return asking.length === 1 ? asking[0]![0] : undefined
+}
 /** How a ticket ended. */
 export const ticketOutcome = (ticket: Pick<Ticket, 'ended'>): TicketOutcome | undefined => ticket.ended?.outcome
 export const runningAssignment = (ticket: Ticket): Assignment | undefined => ticket.assignments.find(assignment => assignment.state === 'running')
