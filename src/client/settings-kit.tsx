@@ -252,6 +252,18 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
         {column.options.map(option => <option key={option.value} value={option.value}>{localized(t, option.label)}</option>)}
       </select>
     }
+    // A text column whose values the Source can name offers them beside the typed value: a saved row may name a recorded
+    // conversation, and a value outside that list is still the only route to one the deployment has not recorded yet.
+    if (column.type === 'text' && column.choose) {
+      const list = `dt-list-${field.key}-${column.key}`
+      return <span key={column.key} className="dt-rows-pick">
+        <Input className={column.optional ? undefined : 'dt-mono'} aria-label={localized(t, column.label)}
+          placeholder={localized(t, column.auto ?? column.label)} required={!column.optional} pattern={column.pattern}
+          spellCheck={false} list={list} value={row[column.key] ?? ''} onChange={event => change(event.target.value)} />
+        <datalist id={list}>{Object.entries(labels).sort(byName)
+          .map(([value, name]) => <option key={value} value={value}>{name}</option>)}</datalist>
+      </span>
+    }
     return <Input key={column.key} className={column.optional ? undefined : 'dt-mono'} aria-label={localized(t, column.label)}
       placeholder={localized(t, column.auto ?? column.label)}
       required={!column.optional} pattern={column.pattern} spellCheck={false} value={row[column.key] ?? ''}
