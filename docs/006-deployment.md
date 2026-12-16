@@ -175,7 +175,7 @@ The DingTalk Source is disabled in the bundle. Enable `dsh-superagent-dingtalk` 
 
 | Key | Meaning |
 | --- | --- |
-| `groups` | The conversations this Source listens to, by `openConversationId`. `@ only` receives the messages that address the robot; `All` also reads the rest, and the Policy admission table decides whether they become candidates |
+| `groups` | The conversations this Source listens to, by `openConversationId`. `@ only` receives the messages that address the robot; `All` also reads the rest, and the Policy admission table decides whether they become candidates. `replyConversationId` sends this group's replies to another conversation instead of answering in it |
 | `otherChats`, `directMessages` | Whether mentions elsewhere and direct messages are received |
 | `dwsEnabled`, `dwsCli` | Whether `dws` reads the groups as the operator, and the command or absolute path to run it. The same CLI sends once as the operator when a bot is permanently refused |
 | `replyFallback` | `operator` (default) resends a permanently refused message once as the operator; `never` ends it as failed |
@@ -189,6 +189,14 @@ A message an AI tool sent through the operator's own account carries `messageAiS
 Reading and writing use different identities on purpose. `dws` reads as the operator, because DingTalk has no interface that lets a robot read a group's full history; a reply is posted as a bot, so the agent's words are not attributed to the operator by default. DingTalk offers no way to add a bot to a group programmatically, so a permanent bot refusal — `retryable: false`, such as error 1001 "robot 不存在" or a wrong RobotCode — would otherwise strand every reply. With `replyFallback` at its default `operator`, the Source then sends the same Markdown once more through `dws chat message send`, and the receipt records `deliveredBy: 'operator'`. The body does not change and names no identity: the receipt, the log and the panel say who spoke. Set `replyFallback: never` to forbid the operator identity. A permanent refusal is attempted once and settles as failed with an actionable reason and the `trace_id`; transient failures (network, timeout, 5xx, `retryable: true`) keep the Outbox's retries.
 
 The group a message came from is enough to answer it; no `prepare` command or repository is needed for chat-only Sources. With an application robot that is not yet approved, `dws` alone still works: it polls the groups, and a group robot webhook posts the answers.
+
+### A group that only takes tickets
+
+Some groups are for writing requests, and the answers would bury them. Set **Reply to** (`replyConversationId`) on such a group's row to another conversation's `openConversationId` — picked from the recorded group names, or typed, because the destination does not have to be enrolled. Every reply for a request written in that group then goes to the named conversation: the acknowledgement, the ticket result, a question for a person, and the end notices.
+
+Only the destination changes. The group still receives its messages, deduplicates them and owns the Thread (`dingtalk:<group id>`), so follow-ups and thread reads stay in the group where the request was written, and `DSH_SUPERAGENT_DINGTALK_CHAT` still names it. The body gains one line under the heading, `来自群 <group name>`, naming the group the request came from — the name the Source recorded for it, or the tail of its ID when nothing recorded one — so a reader in the destination can place the request. A group that answers its own requests gets no such line.
+
+A reply destination is not a receiving scope. It needs no row in `groups`, and naming it does not start reading it: `channelAllowed` admits it so its messages are delivered rather than dropped as no longer listened to, while `scope` keeps listening only to the configured groups and the other-chats switch. One conversation may be both a listened group and another group's reply destination. The operator fallback of `replyFallback` keeps the same destination, and its body is unchanged.
 
 ### Management API
 

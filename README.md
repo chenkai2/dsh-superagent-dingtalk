@@ -32,6 +32,7 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 | 支持 dws 通道 | `dws chat message list` 以**操作者本人身份**读群消息，含没有 @ 机器人的消息与历史；轮询游标存在 KV 里，重启不丢 |
 | 可设置 Stream 模式的钉钉机器人 | `streamClientId` / `streamClientSecret`，走官方 `dingtalk-stream` 长连接接收 `/v1.0/im/bot/messages/get` |
 | 设置监听的群 | `groups` 每行一个 `openConversationId`，可选「仅 @」或「全部消息」；另有「其他群」与「接收私聊」开关 |
+| 一个群只收工单、回复发到另一个群 | `groups` 每行的「回复到」填另一个群的 `openConversationId`：本群仍负责收消息、去重与线程归属，回复（已收到 / 工单结果 / 需要你决定）都发到那个群，正文在标题下多一行「来自群 …」 |
 | 设置群 Bot 的 token + * | `bots` 每行一个自定义机器人（`access_token` + 可选的加签 *），只管发不管收 |
 | 待决策消息反馈给用户 | 工单的 `attention` 问题渲染成「需要你决定」的结构化消息，正文末尾写明如何回复；用户回复即为该工单的新输入，执行器继续 |
 | 优化消息展示样式 | 回复按用途分三种标题（需要你决定 / 工单结果 / 已收到），Markdown 渲染，超长自动截断并指向面板 |
@@ -101,7 +102,15 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 
 之后在 DSH 设置 → 钉钉的群行上改「仅 @ / 全部消息」，或直接删掉那一行。
 
-见 [docs/006-deployment.md](docs/006-deployment.md) 的 DingTalk 小节。
+### 只收工单的群，回复统一发到另一个群
+
+有些群只用来说需求，不想把「已收到 / 工单结果」刷在里面。在 DSH 设置 → 来源 → 钉钉的群行上填「回复到」（或从已记下的群名里选一个；也可以直接填 ID，那个群不必已经在本表里），此后：
+
+- **收**还在本群：轮询、去重、线程归属（`thread` 仍是 `dingtalk:<本群 id>`）都不变；
+- **发**都到那个群：已收到、工单结果、需要你决定、结束通知一律发到「回复到」的群，正文在标题下多一行 `来自群 <本群名>`，让那边知道是哪条任务；本群名查不到时用群 ID 的尾部。只在真的换了群时才加这一行；
+- **回复目标不必在接收列表里**，也不会因此开始收它的消息：它只是发送目的地。同一行留空 = 回复回本群（默认）。
+
+机器人被永久拒绝时，`replyFallback` 的补发也发到同一个「回复到」的群，正文不变。配置项见 [docs/006-deployment.md](docs/006-deployment.md#dingtalk) 的 DingTalk 小节，回复目的地与接收范围的区别见 [docs/002-authorization.md](docs/002-authorization.md#reply-destination)。
 
 ## Setup
 
