@@ -10,6 +10,12 @@ export const dingtalkChannel = (conversationId: string, messageId?: string, extr
   ({ source: SOURCE, thread: `${SOURCE}:${conversationId}`, address: { conversationId, ...messageId ? { messageId } : {}, ...extra } })
 /** One conversation is one Thread: a group's messages and a direct conversation's messages each reply in place. */
 export const dingtalkThreadId = (conversationId: string): string => `${SOURCE}:${conversationId}`
+/**
+ * Where a conversation's replies go, when it is not the conversation itself: a group that only takes tickets answers in the
+ * group its configuration names. The `name` is the source group's own, shown in the body because the destination never read
+ * the request and must still be able to place it.
+ */
+export interface DingtalkReplyTarget { conversationId: string; name?: string }
 /** Deterministic Trigger ID for a DingTalk message, so every read path for it produces the same ID and the Engine deduplicates. */
 export const dingtalkTriggerId = (messageId: string): string => key(SOURCE, messageId)
 
@@ -137,6 +143,26 @@ export interface DingtalkMessageInput {
   conversationTitle?: string | undefined
   /** Set when a Thread's message is quoted, so a reply can quote it too. */
   quoteMessageId?: string | undefined
+  /** Where this conversation's replies go, when a `replyConversationId` names another group. */
+  replyTo?: DingtalkReplyTarget | undefined
+}
+
+/**
+ * The Channel a message answers on: the group's configured reply target when it has one, and the group itself otherwise.
+ * The Thread stays the source conversation's either way, so a reply target is never a Thread this Source reads, and the
+ * address keeps the source conversation beside the destination for the body and for troubleshooting.
+ * @param input The message as either transport normalized it.
+ * @returns The Channel, whose `thread` names the conversation the request was written in.
+ */
+function replyChannel(input: DingtalkMessageInput): ChannelRef {
+  const target = input.replyTo
+  if (!target) return dingtalkChannel(input.conversationId, input.messageId)
+  return { source: SOURCE, thread: dingtalkThreadId(input.conversationId), address: {
+    conversationId: target.conversationId,
+    ...input.messageId ? { messageId: input.messageId } : {},
+    replyFrom: input.conversationId,
+    ...target.name ? { replyFromName: target.name } : {},
+  } }
 }
 
 /**
@@ -157,7 +183,7 @@ export function dingtalkTrigger(input: DingtalkMessageInput): Trigger | undefine
     ...(input.direct ? { addressed: 'direct' as const } : input.mentioned ? { addressed: 'mention' as const } : {}),
     at: dingtalkTime(input.at),
     text,
-    channel: dingtalkChannel(input.conversationId, input.messageId),
+    channel: replyChannel(input),
     meta: {
       conversationId: input.conversationId,
       messageId: input.messageId,

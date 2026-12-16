@@ -1,7 +1,7 @@
 /** Resolves the operator's groups to display names, so a conversation ID never has to be typed by hand. */
 import { z } from 'zod'
 import { KV } from '../kv.ts'
-import { dwsOf, type DingtalkConfig } from './dingtalk-config.ts'
+import { dwsOf, replyTargetOf, type DingtalkConfig } from './dingtalk-config.ts'
 import type { SourceContext } from './host.ts'
 
 const SOURCE = 'dingtalk'
@@ -58,4 +58,21 @@ export function rememberBot(ctx: SourceContext, id: string, name: string | undef
   if (stored[id] === name) return
   const entries = Object.entries({ ...stored, [id]: name })
   ctx.state.set(KV.bots(SOURCE), Object.fromEntries(entries.slice(-BOTS_KEPT)))
+}
+
+/**
+ * The conversation a group answers in, when its configuration names another one, with the name the Source recorded for the
+ * group the request was written in. That name is what a reply body shows beside its origin, so a person reading the reply
+ * group knows which request it answers; without one the body names the ID instead.
+ * @param host The Source context, whose state holds the recorded names.
+ * @param config The configuration in force when the message arrived.
+ * @param conversationId The conversation the message came from.
+ * @returns The reply conversation and, when a name is recorded for the source group, that name.
+ */
+export function replyTargetFor(host: Pick<SourceContext, 'state'>, config: DingtalkConfig,
+  conversationId: string): { conversationId: string; name?: string } | undefined {
+  const target = replyTargetOf(config, conversationId)
+  if (!target) return undefined
+  const name = (host.state.get(KV.sources.labels(SOURCE)) ?? {})[conversationId]
+  return { conversationId: target, ...name ? { name } : {} }
 }

@@ -5,7 +5,7 @@ import { dwsOf, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
 import { readDwsPage } from './dingtalk-dws.ts'
 import { DingtalkStream } from './dingtalk-stream.ts'
 import { enrolGroup, enrolmentCommand, replyTo } from './dingtalk-enrol.ts'
-import { refreshGroupNames, rememberBot, rememberGroup } from './dingtalk-groups.ts'
+import { refreshGroupNames, rememberBot, rememberGroup, replyTargetFor } from './dingtalk-groups.ts'
 import { addressedTo, dingtalkTrigger, type DingtalkMessageInput } from './dingtalk-trigger.ts'
 import { pause } from './poll.ts'
 
@@ -79,6 +79,8 @@ async function pollGroups(host: SourceContext, config: DingtalkConfig, tally: { 
         human: message.sendType === 'user',
         direct: false,
         mentioned: addressedTo(message.text, config.mentionNames.map(entry => entry.name)),
+        // A group that only takes tickets answers in the group it names, so its replies never land where work is requested.
+        replyTo: replyTargetFor(host, config, message.openConversationId ?? message.conversationId ?? group.conversationId),
       }
       const trigger = dingtalkTrigger(input)
       if (trigger) await host.receive(trigger)
@@ -135,7 +137,7 @@ async function runStream(host: SourceContext, signal: AbortSignal): Promise<void
         return
       }
       if (!listensTo(current, input.conversationId, input.direct)) return
-      const trigger = dingtalkTrigger({ ...input, robotCode })
+      const trigger = dingtalkTrigger({ ...input, robotCode, replyTo: replyTargetFor(host, current, input.conversationId) })
       if (trigger) await host.receive(trigger)
     },
     report(state, detail) { host.report(STREAM, { state, detail }) },
