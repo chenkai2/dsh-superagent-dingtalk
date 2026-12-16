@@ -110,6 +110,14 @@ A saved rule set belongs to its operator: an upgrade keeps the rules it stores, 
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 
+## Reply destination
+
+A Source answers where the request was written, and the DingTalk Source can move that destination per group. `groups[].replyConversationId` names another conversation that receives every reply for requests written in that group; leaving it empty answers in the group itself, which is the default and what every other Source does.
+
+The source group keeps its role: it receives the messages, owns the Thread (`dingtalk:<group id>`), and supplies the receiving scope the admission table and Mandate revalidation read. Only `channel.address.conversationId` changes, to the reply destination; the Trigger's `meta.conversationId` stays the source group, so the panel, the Thread and `DSH_SUPERAGENT_DINGTALK_CHAT` keep naming where the request came from. The reply body names it too (`来自群 …`), because the destination never read the request and must be able to place it.
+
+A reply destination is a sending target, not a scope. It does not need to be in `groups`, it is never polled, and naming it does not make its messages candidates: the Source's `scope` still listens only to the configured groups and the other-chats switch. Replies to it are allowed even so, because a destination admitted by listening alone would be settled `channelIgnored` and the group that only collects tickets would never hear back. `replyFallback` changes the signer, not the destination: an operator resend goes to the same conversation.
+
 ## Reply identity
 
 A Channel normally speaks as the bot its Source configured, so a reply is never attributed to the operator. When that bot is permanently refused — DingTalk answers `retryable: false`, for example because the robot is not in the group or its RobotCode is wrong — the DingTalk Source may send the same message once more as the operator, when `replyFallback` is `operator` (the default). `replyFallback: never` ends the message as failed instead.

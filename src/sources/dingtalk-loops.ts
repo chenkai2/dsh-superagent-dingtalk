@@ -5,7 +5,7 @@ import { dwsOf, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
 import { readDwsPage } from './dingtalk-dws.ts'
 import { DingtalkStream } from './dingtalk-stream.ts'
 import { enrolGroup, enrolmentCommand, replyTo } from './dingtalk-enrol.ts'
-import { refreshGroupNames, rememberBot, rememberGroup } from './dingtalk-groups.ts'
+import { refreshGroupNames, rememberBot, rememberGroup, replyTargetFor } from './dingtalk-groups.ts'
 import { addressedTo, dingtalkTrigger, type DingtalkMessageInput } from './dingtalk-trigger.ts'
 import { pause } from './poll.ts'
 
@@ -39,6 +39,20 @@ export const readFrom = (cursor: string): string => {
   const at = Date.parse(cursor)
   return Number.isFinite(at) ? new Date(at - 5_000).toISOString() : cursor
 }
+
+/**
+ * Adds the facts the Source knows to a message either transport normalized: the robot that received it, and where its
+ * replies answer. A group that only takes tickets answers in the group it names, so its replies never land where work is
+ * requested; both transports go through this one call, so the two cannot drift apart.
+ * @param host The Source context, whose state holds the recorded group names.
+ * @param config The configuration in force when the message arrived.
+ * @param input The message as its transport normalized it.
+ * @param robotCode The robot that received it, when the transport reports one.
+ * @returns The message to build a Trigger from.
+ */
+export const ingressInput = (host: SourceContext, config: DingtalkConfig, input: DingtalkMessageInput,
+  robotCode?: string): DingtalkMessageInput => ({ ...input, ...robotCode ? { robotCode } : {},
+  replyTo: replyTargetFor(host, config, input.conversationId) })
 
 /** Normalizes a Shanghai wall-clock timestamp so it can be compared with an ISO cursor. */
 function storableTime(value: string): string {
@@ -80,7 +94,7 @@ async function pollGroups(host: SourceContext, config: DingtalkConfig, tally: { 
         direct: false,
         mentioned: addressedTo(message.text, config.mentionNames.map(entry => entry.name)),
       }
-      const trigger = dingtalkTrigger(input)
+      const trigger = dingtalkTrigger(ingressInput(host, config, input))
       if (trigger) await host.receive(trigger)
       const instant = storableTime(message.createTime)
       if (instant > newest) newest = instant
@@ -135,7 +149,7 @@ async function runStream(host: SourceContext, signal: AbortSignal): Promise<void
         return
       }
       if (!listensTo(current, input.conversationId, input.direct)) return
-      const trigger = dingtalkTrigger({ ...input, robotCode })
+      const trigger = dingtalkTrigger(ingressInput(host, current, input, robotCode))
       if (trigger) await host.receive(trigger)
     },
     report(state, detail) { host.report(STREAM, { state, detail }) },

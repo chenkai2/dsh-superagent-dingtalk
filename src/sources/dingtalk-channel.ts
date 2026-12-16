@@ -19,19 +19,47 @@ export type ChannelBot = WebhookBot
 /** DingTalk rejects a markdown body beyond about 5,000 bytes; the renderer keeps each message well inside that. */
 const MAX_TEXT = 3_800
 
+/**
+ * How a message names a conversation whose display name the deployment never recorded: the last path part of the ID, and
+ * for an opaque single part its tail. A reader needs to tell two groups apart, not to read an internal ID whole.
+ * @param conversationId The conversation's `openConversationId`.
+ * @returns A short label for it.
+ */
+function shortId(conversationId: string): string {
+  const part = conversationId.slice(conversationId.lastIndexOf('/') + 1)
+  return part.length > 16 ? part.slice(-8) : part || conversationId
+}
+
+/**
+ * The line that tells a reply target which conversation asked, so someone reading it can place the request. It is empty
+ * unless the reply went to another conversation: a group that answers its own requests needs no reminder.
+ * @param address The Channel address the message goes to.
+ * @returns The origin line and its blank line, or an empty string.
+ */
+function originLine(address: Record<string, string>): string {
+  const from = address.replyFrom
+  if (!from || from === address.conversationId) return ''
+  return `来自群 ${address.replyFromName || shortId(from)}\n\n`
+}
+
 /** The heading and body one message renders as: the heading names the purpose, so a reader knows what to do. */
 function render(message: OutboundMessage): { title: string; text: string } {
   const body = message.text.trim()
   const cut = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT)}\n\n…（内容过长已截断，完整内容见面板）` : body
+  const origin = originLine(message.channel.address)
   switch (message.purpose) {
+    // A question sent to another group cannot be answered there: the destination is a sending target, so replying to this
+    // message would reach nobody. It says where to answer, and every other body keeps the instruction the group expects.
     case 'attention':
-      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${cut}\n\n---\n\n直接回复这条消息告诉我你的决定，例如回复序号或补充要求。` }
+      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${origin}${cut}\n\n---\n\n${origin
+        ? '要回复请回到来源群，在那里回复这条工单；这里只接收通知，不读消息。'
+        : '直接回复这条消息告诉我你的决定，例如回复序号或补充要求。'}` }
     case 'result':
-      return { title: '工单结果', text: `### ✅ 工单结果\n\n${cut}` }
+      return { title: '工单结果', text: `### ✅ 工单结果\n\n${origin}${cut}` }
     case 'answer':
-      return { title: '回答', text: `### 💬 回答\n\n${cut}` }
+      return { title: '回答', text: `### 💬 回答\n\n${origin}${cut}` }
     default:
-      return { title: '已收到', text: `### 👀 已收到\n\n${cut}` }
+      return { title: '已收到', text: `### 👀 已收到\n\n${origin}${cut}` }
   }
 }
 

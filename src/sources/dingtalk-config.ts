@@ -12,6 +12,12 @@ export const DingtalkGroupSchema = z.object({
    * which suits a group where one discussion is one piece of work.
    */
   dispatch: z.enum(['new', 'thread']).default('new'),
+  /**
+   * Where this group's replies go: an `openConversationId` of another conversation, for a group that only takes tickets.
+   * Empty answers in the group itself. The group still receives, deduplicates and owns the Thread; only the destination of
+   * a reply changes, and the reply target is never read.
+   */
+  replyConversationId: z.string().trim().default(''),
 }).strict()
 export type DingtalkGroup = z.infer<typeof DingtalkGroupSchema>
 
@@ -79,3 +85,22 @@ export const streamOf = (config: DingtalkConfig): { clientId: string; clientSecr
 /** The `dws` settings the readers, the poll loop and the channel share. */
 export const dwsOf = (config: DingtalkConfig): { enabled: boolean; cli: string; pollSeconds: number; pageSize: number } =>
   ({ enabled: config.dwsEnabled, cli: config.dwsCli, pollSeconds: config.dwsPollSeconds, pageSize: config.dwsPageSize })
+
+/**
+ * The conversation a group's replies go to, when `replyConversationId` names one.
+ * @param config The Source configuration.
+ * @param conversationId The conversation a message came from.
+ * @returns The reply conversation, or `undefined` when replies answer in the group itself.
+ */
+export const replyTargetOf = (config: DingtalkConfig, conversationId: string): string | undefined =>
+  config.groups.find(group => group.conversationId === conversationId)?.replyConversationId || undefined
+
+/**
+ * Whether some group names `conversationId` as the conversation its replies go to. Such a conversation receives replies
+ * without being read: it is a destination, not a scope, so it never becomes a message this Source listens to.
+ * @param config The Source configuration.
+ * @param conversationId The conversation a reply would go to.
+ * @returns True when a configured group answers there.
+ */
+export const isReplyTarget = (config: DingtalkConfig, conversationId: string): boolean =>
+  conversationId !== '' && config.groups.some(group => group.replyConversationId === conversationId)
