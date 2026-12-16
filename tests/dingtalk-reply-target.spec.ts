@@ -201,3 +201,17 @@ it('answers in the reply group for a message the poll read, not for the group it
   expect(received.map(item => [item.channel!.address.conversationId, item.channel!.thread, item.channel!.address.replyFromName,
     item.meta.conversationId])).toEqual([[REPLY_GROUP, `dingtalk:${SOURCE_GROUP}`, '工单群', SOURCE_GROUP]])
 })
+
+it('tells the destination group where to answer a question, and keeps the in-group instruction otherwise', async () => {
+  const { host, calls } = dwsHost(config())
+  await sendDingtalk(host, reply(trigger({ conversationId: REPLY_GROUP, name: '工单群' }).channel!,
+    { purpose: 'attention', text: '要不要合并？' }))
+  const forwarded = calls.at(-1)!.at(-1)!
+  expect(forwarded).toContain('### 🙋 需要你决定\n\n来自群 工单群\n\n要不要合并？')
+  // The reply target is not read, so answering there would reach nobody.
+  expect(forwarded).toContain('要回复请回到来源群')
+  expect(forwarded).not.toContain('直接回复这条消息')
+  const inPlace = dwsHost(config({ reply: false }))
+  await sendDingtalk(inPlace.host, reply(trigger().channel!, { purpose: 'attention', text: '要不要合并？' }))
+  expect(inPlace.calls.at(-1)!.at(-1)).toContain('直接回复这条消息告诉我你的决定')
+})

@@ -48,8 +48,12 @@ function render(message: OutboundMessage): { title: string; text: string } {
   const cut = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT)}\n\n…（内容过长已截断，完整内容见面板）` : body
   const origin = originLine(message.channel.address)
   switch (message.purpose) {
+    // A question sent to another group cannot be answered there: the destination is a sending target, so replying to this
+    // message would reach nobody. It says where to answer, and every other body keeps the instruction the group expects.
     case 'attention':
-      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${origin}${cut}\n\n---\n\n直接回复这条消息告诉我你的决定，例如回复序号或补充要求。` }
+      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${origin}${cut}\n\n---\n\n${origin
+        ? '要回复请回到来源群，在那里回复这条工单；这里只接收通知，不读消息。'
+        : '直接回复这条消息告诉我你的决定，例如回复序号或补充要求。'}` }
     case 'result':
       return { title: '工单结果', text: `### ✅ 工单结果\n\n${origin}${cut}` }
     case 'answer':
