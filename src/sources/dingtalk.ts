@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { dingtalkLink, sendDingtalk } from './dingtalk-channel.ts'
 import { checkDingtalk } from './dingtalk-check.ts'
 import { refreshGroupNames } from './dingtalk-groups.ts'
-import { DingtalkConfigSchema, dwsOf, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
+import { DingtalkConfigSchema, dwsOf, isReplyTarget, streamOf, type DingtalkConfig } from './dingtalk-config.ts'
 import { runDingtalk } from './dingtalk-loops.ts'
 import { describePerson, enrichPeople, knownBots, searchContacts } from './dingtalk-people.ts'
 import { dingtalkThreadContext } from './dingtalk-read.ts'
@@ -40,14 +40,16 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
         en: 'Only a message that addresses one of these names dispatches work; every other message counts as discussion or a follow-up and joins the existing ticket instead of opening one. **Both transports read this list**: a message read by dws carries no structured mention, so "@name" in the text is the only signal, and Stream receives only whether the robot itself was addressed, so a name here — your own included — counts the same way. Enter the robot\'s display name in the group, or your own name when the group has no robot to address: addressing yourself is then how work is dispatched.' },
       columns: [{ key: 'name', type: 'text', label: { zh: '名字（不含 @）', en: 'Name (without the @)' }, pattern: '.{1,40}' }] },
     { key: 'groups', type: 'rows', label: { zh: '接收的群', en: 'Groups' },
-      hint: { zh: '「每条 @」决定这个群怎么用：选「新建工单」时群里每条 @ 都是一件新活，由评估判断它属于哪张工单（判不准会回一句说明）；选「并入本群已有工单」时，本群所有 @ 都交给正在跟这个群的那张工单，适合一个群只讨论一件事。\n\n自动登记：把应用机器人拉进群后，@ 它发一句「启用」（也可以发 开启 / enable / start），本列表会自动加上那个群并回一句确认——只有「能发起工作的钉钉用户」名单里的人发才生效。也可以在这里手选、改接收模式或删除。选“全部消息”时，群里没 @ 机器人的消息也会读到，由策略的接收表决定是否成为候选。',
-        en: 'Enrolment: add the app robot to a group and address it with "启用" (also 开启, enable or start); the group is added here automatically and the robot answers once. Only a person on the "DingTalk users who may originate work" list can do it. This list also lets you pick, change the receive mode, or remove one. "All" also reads messages that do not address the robot; the Policy admission table decides whether they become candidates.' },
+      hint: { zh: '「每条 @」决定这个群怎么用：选「新建工单」时群里每条 @ 都是一件新活，由评估判断它属于哪张工单（判不准会回一句说明）；选「并入本群已有工单」时，本群所有 @ 都交给正在跟这个群的那张工单，适合一个群只讨论一件事。\n\n自动登记：把应用机器人拉进群后，@ 它发一句「启用」（也可以发 开启 / enable / start），本列表会自动加上那个群并回一句确认——只有「能发起工作的钉钉用户」名单里的人发才生效。也可以在这里手选、改接收模式或删除。选“全部消息”时，群里没 @ 机器人的消息也会读到，由策略的接收表决定是否成为候选。\n\n「回复到」留空时，回复回到本群。填（或选）另一个群时，本群只负责收工单，所有回复——已收到、工单结果、需要你决定——都发到那个群，正文在标题下多一行「来自群 …」，说明是哪条任务。只换回复目的地：本群仍负责接收、去重和线程归属。被指定为回复目标的群不必也出现在接收列表里，也不会因此开始收它的消息。',
+        en: 'Enrolment: add the app robot to a group and address it with "启用" (also 开启, enable or start); the group is added here automatically and the robot answers once. Only a person on the "DingTalk users who may originate work" list can do it. This list also lets you pick, change the receive mode, or remove one. "All" also reads messages that do not address the robot; the Policy admission table decides whether they become candidates. "Reply to" empty answers in the group itself; naming another group sends every reply there — acknowledgement, result and question — with a "from group …" line under the title that says which request it answers. Only the destination changes: this group still receives, deduplicates and owns the Thread. The reply target does not have to be listed here, and being one does not start reading it.' },
       columns: [
         { key: 'conversationId', type: 'text', label: { zh: '群', en: 'Group' }, pattern: '[^\\s]+',
           choose: { zh: '选择群', en: 'Choose a group' }, refresh: { zh: '刷新群列表', en: 'Refresh groups' } },
         { key: 'name', type: 'text', label: { zh: '群名（可留空）', en: 'Name (optional)' }, optional: true },
         { key: 'listen', type: 'select', label: { zh: '接收', en: 'Receive' }, options: [
           { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }] },
+        { key: 'replyConversationId', type: 'text', label: { zh: '回复到（留空=回本群）', en: 'Reply to (empty = this group)' },
+          pattern: '[^\\s]*', optional: true, choose: { zh: '选择接收回复的群', en: 'Choose the group that receives replies' } },
       ] },
     { key: 'otherChats', type: 'switch', label: { zh: '接收其他群里 @ 机器人的消息', en: 'Receive mentions in other groups' } },
     { key: 'directMessages', type: 'switch', label: { zh: '接收私聊', en: 'Direct messages' } },
@@ -87,7 +89,10 @@ export const dingtalkKind: SourceKind<DingtalkConfig> = {
     return config.otherChats ? { listened: true, observed: false, row: 'other' } : { listened: false, reason: 'chat_not_allowed' }
   },
   channel: {
-    allowed: (address, config) => dingtalkKind.scope!({ meta: { conversationId: address.conversationId ?? '', direct: address.direct === 'true' } }, config).listened,
+    // A conversation some group answers in always receives those replies. It is a destination, not a scope: `scope` still
+    // listens only to configured groups, so pointing replies at a group adds no message this Source reads.
+    allowed: (address, config) => isReplyTarget(config, address.conversationId ?? '')
+      || dingtalkKind.scope!({ meta: { conversationId: address.conversationId ?? '', direct: address.direct === 'true' } }, config).listened,
     send: sendDingtalk, link: dingtalkLink,
   },
   refreshLabels: (host, signal) => refreshGroupNames(sourceContext(host, dingtalkKind), signal),
