@@ -6,9 +6,11 @@ import { KV } from '../src/kv.ts'
 import { sendDingtalk } from '../src/sources/dingtalk-channel.ts'
 import { DingtalkConfigSchema, isReplyTarget, type DingtalkConfig } from '../src/sources/dingtalk-config.ts'
 import { replyTargetFor } from '../src/sources/dingtalk-groups.ts'
+import { ingressInput, runDingtalk } from '../src/sources/dingtalk-loops.ts'
 import { dingtalkTrigger, type DingtalkReplyTarget } from '../src/sources/dingtalk-trigger.ts'
 import { dingtalkKind } from '../src/sources/dingtalk.ts'
 import type { SourceContext } from '../src/sources/host.ts'
+import type { Trigger } from '../src/core/index.ts'
 import { startRuntime, type Host } from './fixtures/host.ts'
 
 /** The group that only takes tickets, and the group every reply goes to. */
@@ -26,16 +28,29 @@ const trigger = (replyTo?: DingtalkReplyTarget) => dingtalkTrigger({ messageId: 
 const reply = (channel: OutboundMessage['channel'], overrides: Partial<OutboundMessage> = {}): OutboundMessage => ({ id: 'm1',
   channel, text: '收到：修复登录按钮', kind: 'acknowledgement', purpose: 'acknowledgement', ...overrides })
 
-let h: Host
-beforeEach(async () => { h = await startRuntime() })
-afterEach(async () => { await h.stop() })
+/** A Source context over a fixed state map, for one ingress run. */
+const contextState = (values: Map<string, unknown>) => ({
+  get: <V,>(key: string) => values.get(key) as V | undefined,
+  set: <V,>(key: string, value: V | undefined) => { values.set(key, value) },
+  keys: () => [],
+}) as unknown as Pick<SourceContext, 'state'>['state']
+
+/** A host this test started, stopped when the test ends whatever it did. */
+const started: Host[] = []
+const runtime = async (): Promise<Host> => {
+  const host = await startRuntime()
+  started.push(host)
+  return host
+}
+afterEach(async () => { for (const host of started.splice(0)) await host.stop() })
 
 /**
  * Registers the DingTalk Source with `settings` on the running host, and records every `dws` argv a send makes.
+ * @param h The running host.
  * @param settings The Source configuration the host then holds.
  * @returns The recorded argvs, in call order.
  */
-function dingtalkRuntime(settings: DingtalkConfig): string[][] {
+function dingtalkRuntime(h: Host, settings: DingtalkConfig): string[][] {
   h.runtime.sources.register(dingtalkKind)
   const stored = h.runtime.store.settings()
   h.runtime.store.saveSettings({ ...stored, sources: { ...stored.sources, dingtalk: { enabled: true, config: settings } } })
@@ -56,8 +71,13 @@ const botRefusal = () => new CliError('business error: success=false (1)', 1, 1,
   traceId: 'trace-bot', errorCode: '1001', errorMessage: '错误描述: robot 不存在；解决方案:请确认 robotCode 是否正确' })
 
 it('answers in the reply target while the Thread and the source conversation stay the group that asked', async () => {
-  const calls = dingtalkRuntime(config())
-  const asked = trigger({ conversationId: REPLY_GROUP, name: '工单群' })
+  const h = await runtime()
+  const calls = dingtalkRuntime(h, config())
+  // The message arrives from the source group; the destination comes from the configuration, as both transports resolve it.
+  const values = new Map<string, unknown>([[KV.sources.labels('dingtalk'), { [SOURCE_GROUP]: '工单群' }]])
+  const asked = dingtalkTrigger(ingressInput({ state: contextState(values) } as never, config(), { messageId: 'msg1',
+    conversationId: SOURCE_GROUP, at: '2026-12-16 10:00:00', text: '修复登录按钮', senderId: 'DXiPuser', senderName: '陈凯',
+    human: true, direct: false, mentioned: true }))!
   // A Trigger records where the request was written, so the panel, the Thread and every read keep naming the source group.
   expect(asked.meta.conversationId).toBe(SOURCE_GROUP)
   expect(asked.threads).toEqual([{ source: 'dingtalk', id: `dingtalk:${SOURCE_GROUP}` }])
@@ -65,7 +85,7 @@ it('answers in the reply target while the Thread and the source conversation sta
   expect(asked.channel!.address).toEqual({ conversationId: REPLY_GROUP, messageId: 'msg1', replyFrom: SOURCE_GROUP,
     replyFromName: '工单群' })
   // The reply target is not a listened group, and the message is delivered anyway rather than dropped as ignored.
-  expect(dingtalkRuntimeDelivers(asked.channel!)).toBe(true)
+  expect(h.runtime.sources.channelAllowed(asked.channel!)).toBe(true)
   h.runtime.outbox.send(reply(asked.channel!, { id: 'forwarded' }))
   await h.runtime.sendReplies()
   const receipt = h.runtime.store.receipts.get('forwarded')!
@@ -75,11 +95,9 @@ it('answers in the reply target while the Thread and the source conversation sta
   expect(calls.at(-1)!.at(-1)).toContain('来自群 工单群')
 })
 
-/** Whether the running host would deliver a message to `channel`, which is what the Outbox asks before sending. */
-const dingtalkRuntimeDelivers = (channel: OutboundMessage['channel']): boolean => h.runtime.sources.channelAllowed(channel)
-
 it('answers in the group itself when no reply target is configured', async () => {
-  const calls = dingtalkRuntime(config({ reply: false }))
+  const h = await runtime()
+  const calls = dingtalkRuntime(h, config({ reply: false }))
   const asked = trigger()
   expect(asked.channel!.address).toEqual({ conversationId: SOURCE_GROUP, messageId: 'msg1' })
   h.runtime.outbox.send(reply(asked.channel!, { id: 'in-place' }))
@@ -149,4 +167,37 @@ it('takes the reply target from the configuration and its name from the recorded
   expect(replyTargetFor(context(undefined), config(), SOURCE_GROUP)).toEqual({ conversationId: REPLY_GROUP })
   expect(replyTargetFor(context(undefined), config(), 'cid/elsewhere')).toBeUndefined()
   expect(replyTargetFor(context(undefined), config({ reply: false }), SOURCE_GROUP)).toBeUndefined()
+})
+
+it('resolves the reply target where both transports hand a message to the Source', () => {
+  const values = new Map<string, unknown>([[KV.sources.labels('dingtalk'), { [SOURCE_GROUP]: '工单群' }]])
+  const context = { state: contextState(values) }
+  const input = { messageId: 'msg1', conversationId: SOURCE_GROUP, at: 1_764_000_000_000, text: '修复登录按钮',
+    senderId: 'DXiPuser', human: true, direct: false, mentioned: true }
+  // The poll path reports no robot; the Stream path does, and both carry the destination the same way.
+  expect(ingressInput(context as never, config(), input))
+    .toMatchObject({ replyTo: { conversationId: REPLY_GROUP, name: '工单群' } })
+  expect(ingressInput(context as never, config(), input, 'robot-code'))
+    .toMatchObject({ robotCode: 'robot-code', replyTo: { conversationId: REPLY_GROUP, name: '工单群' } })
+  expect(ingressInput(context as never, config({ reply: false }), input).replyTo).toBeUndefined()
+})
+
+it('answers in the reply group for a message the poll read, not for the group it was written in', async () => {
+  const controller = new AbortController()
+  const received: Trigger[] = []
+  const page = JSON.stringify({ hasMore: false, messages: [{ messageId: 'msg-human', createTime: '2026-12-16 10:00:00',
+    sender: '陈凯', senderId: 'DXiPuser', sendType: 'user', text: '@陈凯 修复登录按钮' }] })
+  const values = new Map<string, unknown>([[KV.sources.labels('dingtalk'), { [SOURCE_GROUP]: '工单群' }]])
+  const host = {
+    commands: { run: async (_cli: string, args: string[]) => args.includes('list') ? page : '{}' } as unknown as Commands,
+    config: <C,>() => config() as C,
+    // The poll reads from a stored cursor, so the group must have been read before.
+    state: { ...contextState(values), get: <V,>(key: string) => (key === KV.dingtalk.cursor(SOURCE_GROUP)
+      ? '2026-12-16T01:00:00.000Z' : values.get(key)) as V | undefined },
+    receive: async (trigger: Trigger) => { received.push(trigger); controller.abort() },
+    report: () => {}, chat: () => ({}), logger: { info: () => {}, warn: () => {}, error: () => {} },
+  }
+  await runDingtalk(host as never, controller.signal)
+  expect(received.map(item => [item.channel!.address.conversationId, item.channel!.thread, item.channel!.address.replyFromName,
+    item.meta.conversationId])).toEqual([[REPLY_GROUP, `dingtalk:${SOURCE_GROUP}`, '工单群', SOURCE_GROUP]])
 })
