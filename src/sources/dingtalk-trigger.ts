@@ -145,6 +145,12 @@ export interface DingtalkMessageInput {
   quoteMessageId?: string | undefined
   /** Where this conversation's replies go, when a `replyConversationId` names another group. */
   replyTo?: DingtalkReplyTarget | undefined
+  /**
+   * The Thread this message belongs to, when it answers a ticket another group opened rather than starting work where it was
+   * written. Absent means the conversation's own Thread. It moves only the attribution: the Channel still answers in the
+   * conversation the message arrived in.
+   */
+  thread?: string | undefined
 }
 
 /**
@@ -173,7 +179,7 @@ function replyChannel(input: DingtalkMessageInput): ChannelRef {
 export function dingtalkTrigger(input: DingtalkMessageInput): Trigger | undefined {
   const text = input.text
   if (!text.trim()) return undefined
-  const thread = dingtalkThreadId(input.conversationId)
+  const thread = input.thread ?? dingtalkThreadId(input.conversationId)
   return {
     id: dingtalkTriggerId(input.messageId),
     source: SOURCE,

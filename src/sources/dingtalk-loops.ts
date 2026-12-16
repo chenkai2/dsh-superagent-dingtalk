@@ -6,6 +6,7 @@ import { readDwsPage } from './dingtalk-dws.ts'
 import { DingtalkStream } from './dingtalk-stream.ts'
 import { enrolGroup, enrolmentCommand, replyTo } from './dingtalk-enrol.ts'
 import { refreshGroupNames, rememberBot, rememberGroup, replyTargetFor } from './dingtalk-groups.ts'
+import { threadDecision } from './dingtalk-thread.ts'
 import { addressedTo, dingtalkTrigger, type DingtalkMessageInput } from './dingtalk-trigger.ts'
 import { pause } from './poll.ts'
 
@@ -41,18 +42,25 @@ export const readFrom = (cursor: string): string => {
 }
 
 /**
- * Adds the facts the Source knows to a message either transport normalized: the robot that received it, and where its
- * replies answer. A group that only takes tickets answers in the group it names, so its replies never land where work is
- * requested; both transports go through this one call, so the two cannot drift apart.
- * @param host The Source context, whose state holds the recorded group names.
+ * Adds the facts the Source knows to a message either transport normalized: the robot that received it, where its replies
+ * answer, and the Thread it belongs to. A group that only takes tickets answers in the group it names, so its replies never
+ * land where work is requested; an answer written in that group belongs to the ticket's Thread, while everything else stays
+ * on the Thread of the conversation it was written in. Both transports go through this one call, so the two cannot drift
+ * apart.
+ * @param host The Source context, whose state holds the recorded group names and whose Threads and Tickets the attribution reads.
  * @param config The configuration in force when the message arrived.
  * @param input The message as its transport normalized it.
  * @param robotCode The robot that received it, when the transport reports one.
  * @returns The message to build a Trigger from.
  */
-export const ingressInput = (host: SourceContext, config: DingtalkConfig, input: DingtalkMessageInput,
-  robotCode?: string): DingtalkMessageInput => ({ ...input, ...robotCode ? { robotCode } : {},
-  replyTo: replyTargetFor(host, config, input.conversationId) })
+export function ingressInput(host: SourceContext, config: DingtalkConfig, input: DingtalkMessageInput,
+  robotCode?: string): DingtalkMessageInput {
+  const decision = threadDecision(host, config, input)
+  // A mapping that cannot place this message is worth saying once per message rather than guessing at a Thread.
+  if (decision.kind === 'ambiguous') host.report(HEALTH, { state: 'ready', detail: decision.note })
+  return { ...input, ...robotCode ? { robotCode } : {}, replyTo: replyTargetFor(host, config, input.conversationId),
+    ...decision.kind === 'answer' ? { thread: decision.thread } : {} }
+}
 
 /** Normalizes a Shanghai wall-clock timestamp so it can be compared with an ISO cursor. */
 function storableTime(value: string): string {
