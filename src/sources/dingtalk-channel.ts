@@ -43,15 +43,15 @@ function originLine(address: Record<string, string>): string {
 }
 
 /** The heading and body one message renders as: the heading names the purpose, so a reader knows what to do. */
-function render(message: OutboundMessage): { title: string; text: string } {
+function render(message: OutboundMessage, answeredHere: boolean): { title: string; text: string } {
   const body = message.text.trim()
   const cut = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT)}\n\n…（内容过长已截断，完整内容见面板）` : body
   const origin = originLine(message.channel.address)
   switch (message.purpose) {
-    // A question sent to another group cannot be answered there: the destination is a sending target, so replying to this
-    // message would reach nobody. It says where to answer, and every other body keeps the instruction the group expects.
+    // A question sent to another group can be answered there only when that group is listened to and its answer reaches
+    // this Ticket; otherwise the destination is a sending target and a reply would reach nobody, so it names where to answer.
     case 'attention':
-      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${origin}${cut}\n\n---\n\n${origin
+      return { title: '需要你决定', text: `### 🙋 需要你决定\n\n${origin}${cut}\n\n---\n\n${origin && !answeredHere
         ? '要回复请回到来源群，在那里回复这条工单；这里只接收通知，不读消息。'
         : '直接回复这条消息告诉我你的决定，例如回复序号或补充要求。'}` }
     case 'result':
@@ -130,7 +130,9 @@ export async function sendDingtalk(host: Pick<SourceContext, 'commands' | 'confi
   const config = host.config<DingtalkConfig>(SOURCE)
   const conversationId = message.channel.address.conversationId
   if (!conversationId) throw new Error('Missing DingTalk reply target')
-  const { title, text } = render(message)
+  // A reply group that is listened to carries the answer back to this Ticket, so it is asked to answer in place.
+  const answeredHere = config?.groups.some(group => group.conversationId === conversationId) ?? false
+  const { title, text } = render(message, answeredHere)
   // 1. The one-time address the Stream callback carried replies in place with no sending permission.
   const webhook = message.channel.address.sessionWebhook
   const expiresAt = Number(message.channel.address.sessionWebhookExpiresAt ?? 0)

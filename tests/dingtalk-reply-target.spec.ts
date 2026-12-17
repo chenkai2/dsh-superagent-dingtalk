@@ -17,9 +17,10 @@ import { startRuntime, type Host } from './fixtures/host.ts'
 const SOURCE_GROUP = 'cid/sourceGroup'
 const REPLY_GROUP = 'cid/replyGroup'
 /** The configuration under test: one listened group, whose replies answer in `REPLY_GROUP` unless `reply` is false. */
-const config = ({ reply = true }: { reply?: boolean } = {}): DingtalkConfig => DingtalkConfigSchema.parse({ dwsCli: 'dws',
-  streamRobotCode: 'robot-code',
-  groups: [{ conversationId: SOURCE_GROUP, name: '工单群', ...reply ? { replyConversationId: REPLY_GROUP } : {} }] })
+const config = ({ reply = true, listenedReply = false }: { reply?: boolean; listenedReply?: boolean } = {}): DingtalkConfig =>
+  DingtalkConfigSchema.parse({ dwsCli: 'dws', streamRobotCode: 'robot-code',
+    groups: [{ conversationId: SOURCE_GROUP, name: '工单群', ...reply ? { replyConversationId: REPLY_GROUP } : {} },
+      ...listenedReply ? [{ conversationId: REPLY_GROUP, name: '通知群' }] : []] })
 /** A message a person addressed to the agent in the source group, as either transport normalizes it. */
 const trigger = (replyTo?: DingtalkReplyTarget) => dingtalkTrigger({ messageId: 'msg1', conversationId: SOURCE_GROUP,
   at: '2026-12-16 10:00:00', text: '修复登录按钮', senderId: 'DXiPuser', senderName: '陈凯', human: true, direct: false,
@@ -214,4 +215,15 @@ it('tells the destination group where to answer a question, and keeps the in-gro
   const inPlace = dwsHost(config({ reply: false }))
   await sendDingtalk(inPlace.host, reply(trigger().channel!, { purpose: 'attention', text: '要不要合并？' }))
   expect(inPlace.calls.at(-1)!.at(-1)).toContain('直接回复这条消息告诉我你的决定')
+})
+
+it('asks for the answer in place once the destination group is read too', async () => {
+  // A listened reply group carries its answer back to this Ticket, so sending the person to another group would be a detour.
+  const listened = dwsHost(config({ listenedReply: true }))
+  await sendDingtalk(listened.host, reply(trigger({ conversationId: REPLY_GROUP, name: '工单群' }).channel!,
+    { purpose: 'attention', text: '要不要合并？' }))
+  const forwarded = listened.calls.at(-1)!.at(-1)!
+  expect(forwarded).toContain('来自群 工单群')
+  expect(forwarded).toContain('直接回复这条消息告诉我你的决定')
+  expect(forwarded).not.toContain('要回复请回到来源群')
 })
