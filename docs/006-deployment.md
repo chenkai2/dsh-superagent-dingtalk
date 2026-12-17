@@ -198,6 +198,8 @@ Only the destination changes. The group still receives its messages, deduplicate
 
 A reply destination is not a receiving scope. It needs no row in `groups`, and naming it does not start reading it: `channelAllowed` admits it so its messages are delivered rather than dropped as no longer listened to, while `scope` keeps listening only to the configured groups and the other-chats switch. One conversation may be both a listened group and another group's reply destination. The operator fallback of `replyFallback` keeps the same destination, and its body is unchanged.
 
+Listening to the destination is the ordinary setup when people answer there, and then an answer belongs to the Ticket it answers rather than becoming work of its own: an unaddressed person's message written in a reply destination takes the Thread of the group whose open Ticket would receive it (the Ticket that asked a question, or the only open one), so its Executor reads the answer as that Ticket's input. Replies still go back to the conversation the answer was written in. A message that addresses the robot, a bot's message, or one written where no Ticket is open keeps the destination's own Thread, and is assessed there like any other message. When several groups name the same destination, no Thread can be chosen from configuration: the message keeps its own Thread and the Source reports why instead of guessing. See [002 Authorization](002-authorization.md#thread-attribution-of-a-message-written-in-the-reply-destination).
+
 ### Management API
 
 The panel uses a local HTTP API that agents can also call. `SETUP.md` uses it to save settings, and the service script reads `GET state`.

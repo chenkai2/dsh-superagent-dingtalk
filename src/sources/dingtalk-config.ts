@@ -103,4 +103,15 @@ export const replyTargetOf = (config: DingtalkConfig, conversationId: string): s
  * @returns True when a configured group answers there.
  */
 export const isReplyTarget = (config: DingtalkConfig, conversationId: string): boolean =>
-  conversationId !== '' && config.groups.some(group => group.replyConversationId === conversationId)
+  replySourcesOf(config, conversationId).length > 0
+
+/**
+ * The groups whose replies go to `conversationId`, in configuration order. One group is the ordinary case; several make the
+ * reverse direction ambiguous, because a message arriving there cannot be placed against one group's Thread by configuration
+ * alone.
+ * @param config The Source configuration.
+ * @param conversationId The conversation a message arrived in.
+ * @returns The `openConversationId` of each group that answers there.
+ */
+export const replySourcesOf = (config: DingtalkConfig, conversationId: string): string[] =>
+  conversationId === '' ? [] : config.groups.filter(group => group.replyConversationId === conversationId).map(group => group.conversationId)

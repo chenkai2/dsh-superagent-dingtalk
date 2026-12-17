@@ -118,6 +118,17 @@ The source group keeps its role: it receives the messages, owns the Thread (`din
 
 A reply destination is a sending target, not a scope. It does not need to be in `groups`, it is never polled, and naming it does not make its messages candidates: the Source's `scope` still listens only to the configured groups and the other-chats switch. Replies to it are allowed even so, because a destination admitted by listening alone would be settled `channelIgnored` and the group that only collects tickets would never hear back. `replyFallback` changes the signer, not the destination: an operator resend goes to the same conversation.
 
+### Thread attribution of a message written in the reply destination
+
+An operator may also listen to the destination group, so that people answer there. Such a message then either answers a Ticket another group opened or is work of its own, and the Source decides before the Engine sees it:
+
+- **Only an unaddressed person's message answers a Ticket.** A message that addresses the agent is a request in its own right and keeps the destination's Thread, where it becomes a candidate or opens a Ticket there; a bot's message is context a Ticket reads from its own Thread.
+- **One group must own the destination.** With exactly one group naming it in `replyConversationId`, the Source looks at that group's Thread (`dingtalk:<group id>`) for an open Ticket that would take the message, by the rule Intake applies on arrival: the Ticket that asked a question, or the only open Ticket following the Thread. When one exists, the message takes that Thread, and Intake delivers it to that Ticket as an Input. The Channel still names the conversation it arrived in, so replies answer there.
+- **Several groups owning one destination is ambiguity.** Replies arrive there for two or more groups, so no Thread can be chosen from configuration. The message keeps its own Thread and the Source reports a readable note, `… 同时是「…」「…」的回复目标，无法确定这张单属于哪个群 …`, instead of attaching work to a guess.
+- **No open Ticket means no rewrite.** The destination's Thread stands, and the message is assessed like any other message written there.
+
+Attribution changes only `trigger.threads`. `channel.address.conversationId`, `channel.thread` and `meta.conversationId` still name the conversation the message arrived in, so a reply goes back to the person who wrote it, and a Ticket's own replies keep going where its configuration sends them.
+
 ## Reply identity
 
 A Channel normally speaks as the bot its Source configured, so a reply is never attributed to the operator. When that bot is permanently refused — DingTalk answers `retryable: false`, for example because the robot is not in the group or its RobotCode is wrong — the DingTalk Source may send the same message once more as the operator, when `replyFallback` is `operator` (the default). `replyFallback: never` ends the message as failed instead.
