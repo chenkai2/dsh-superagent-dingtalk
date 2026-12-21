@@ -184,35 +184,26 @@ export function shell(command: string, options: { stdin?: string | undefined; ti
 }
 
 /**
- * Shortens text to at most `budget` words, keeping whole lines where it can and cutting the line it must.
+ * Shortens output to whole lines that fit `budget` words, dropping blank lines first.
+ *
+ * A report is posted as Markdown, and a line cut in the middle reads as a broken sentence — `开售:…` is the case that
+ * taught this. A line that does not fit is dropped with the rest, and an ellipsis line says so.
  * @param text The text, such as a command's output.
  * @param budget The words the message has left for it.
- * @returns The text, with an ellipsis where something was cut.
+ * @returns Whole lines that fit, with one ellipsis line where something was dropped.
  */
-export function clampWords(text: string, budget: number): string {
-  if (budget <= 0 || !text.trim()) return ''
+export function clampLines(text: string, budget: number): string {
+  const lines = text.split('\n').map(line => line.trimEnd()).filter(line => line.trim().length > 0)
   const kept: string[] = []
   let used = 0
-  for (const line of text.split('\n').map(line => line.trimEnd()).filter(line => line.trim().length > 0)) {
+  for (const line of lines) {
     const words = wordCount(line)
-    const room = budget - used
-    if (words <= room) { kept.push(line); used += words; continue }
-    if (room > 0) kept.push(cutWords(line, room))
-    return kept.join('\n')
+    if (used + words > budget) break
+    kept.push(line)
+    used += words
   }
-  return kept.join('\n')
-}
-
-/** Cuts one line to `room` words, by the longest prefix that fits. */
-function cutWords(line: string, room: number): string {
-  if (wordCount(line) <= room) return line
-  let low = 0, high = line.length
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2)
-    if (wordCount(line.slice(0, middle)) <= room) low = middle
-    else high = middle - 1
-  }
-  return `${line.slice(0, low).trimEnd()}…`
+  if (kept.length === lines.length) return kept.join('\n')
+  return kept.length ? `${kept.join('\n')}\n…` : '…'
 }
 
 /**
@@ -422,10 +413,10 @@ export class Routines {
       routine.run.timeoutSeconds * 1000)
     // Shutdown stopped waiting for this command and recorded its run already; the Store is closing.
     if (this.closing) return
-    const built = this.compose(raw, routine.run.timeoutSeconds, routine.confirm
-      ? `回复「${routine.confirm.keyword} #${run.number}」执行下一步；${routine.confirm.ttlHours} 小时内有效。` : '',
-    found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
-      : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
+    const built = this.compose(raw, routine.run.timeoutSeconds,
+      routine.confirm ? this.confirmInstruction(routine, run.number) : '',
+      found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
+        : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
     const ended = this.host.now()
     const done: RoutineRun = { ...run, endedAt: nowIso(ended), outcome: built.outcome,
       // A failed run waits for nobody: there is nothing a person would confirm.
@@ -497,14 +488,34 @@ export class Routines {
       // One answer per person per run per window: everyone in the group may try, and none of those replies may flood it.
       if (this.throttled(subject, trigger)) return
       const initiator = subject.requestedName ?? subject.requestedBy?.[0]
-      return answer(initiator
-        ? `只有发起人 ${initiator} 可以确认 #${subject.number}；这条仍在等待，请发起人回复「确认 #${subject.number}」。`
-        : `只有发起人可以确认 #${subject.number}；这条仍在等待，请发起人回复「确认 #${subject.number}」。`)
+      // A rule's `confirmers` are allowed beside the initiator, so the answer names them too. They are stored as platform
+      // IDs and the run records no name for them, so the ID is what a person reads.
+      const confirmers = routine.confirmers ?? []
+      const who = [initiator ? `发起人 ${initiator}` : '发起人', ...confirmers.length ? [`白名单成员 ${confirmers.join('、')}`] : []]
+        .join(' 或')
+      const reply = confirmers.length ? '请发起人或白名单成员回复' : '请发起人回复'
+      return answer(`只有${who} 可以确认 #${subject.number}；这条仍在等待，${reply}「确认 #${subject.number}」。`)
     }
     const claimed: RoutineRun = { ...subject, status: 'confirmed', confirmed: { at: nowIso(this.host.now()), by: trigger.actor.id } }
     // The claim is a compare-and-set: two confirmations of one number race, and exactly one of them runs the command.
     if (!this.host.store.routines.claim(claimed)) return answer(`确认 #${subject.number} 未执行：这条已经确认过了。`)
     this.track(claimed.id, this.perform(routine, claimed, trigger))
+  }
+
+  /**
+   * The lines that ask a person to confirm, with the instruction alone in a fence of its own so it can be copied whole.
+   *
+   * A number is unique within its rule, so `确认 #3` alone is enough unless more than one rule reports into this
+   * conversation: the instruction then names the rule, because the same number may be waiting in another one.
+   * @param routine The rule whose run waits for a confirmation.
+   * @param number The run's number within its rule.
+   * @returns One explanatory line, a blank line, and a fence holding only the instruction.
+   */
+  private confirmInstruction(routine: Routine, number: number): string {
+    const { keyword, ttlHours } = routine.confirm!
+    const reporting = this.host.rules().filter(rule => rule.confirm && rule.report.to === routine.report.to)
+    const instruction = reporting.length > 1 ? `${keyword} ${routine.name} #${number}` : `${keyword} #${number}`
+    return `回复下面的指令确认执行；${ttlHours} 小时内有效。\n\n\`\`\`\n${instruction}\n\`\`\``
   }
 
   /** Runs the confirmed command of `run` and records and reports its outcome. */
@@ -615,13 +626,16 @@ export class Routines {
     const body = ok ? raw.stdout : raw.stderr || raw.stdout
     const first = head({ ok, ...error === undefined ? {} : { error } })
     let budget = Math.max(0, IM_WORDS - wordCount(first) - wordCount(tail) - 4)
-    let summary = clampWords(body, budget)
-    let text = reportText(first, summary, tail)
+    let summary = clampLines(body, budget)
+    // Markdown is what the conversation renders: inside a fence a line keeps its own text, so `====` stays a rule rather
+    // than turning the line above it into a heading, and the line breaks the command printed survive.
+    const quoted = (content: string): string => content.trim().length ? `\`\`\`\n${content}\n\`\`\`` : ''
+    let text = reportText(first, quoted(summary), tail)
     // Separators and the head's own digits can cost a word or two; shorten the summary until the whole message fits.
     while (wordCount(text) > IM_WORDS && budget > 0) {
       budget = Math.max(0, budget - 5)
-      summary = clampWords(body, budget)
-      text = reportText(first, summary, tail)
+      summary = clampLines(body, budget)
+      text = reportText(first, quoted(summary), tail)
     }
     return { ok, text, outcome: { ok, exitCode: raw.exitCode, timedOut: raw.timedOut, summary, ...error === undefined ? {} : { error } } }
   }
