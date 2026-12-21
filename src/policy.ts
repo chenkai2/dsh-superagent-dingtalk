@@ -99,7 +99,69 @@ export const EvalConfigSchema = z.object({
 }).strict()
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
-/** Executor settings: worker model, concurrency, the work root the project index scans (empty defaults to `<stateDir>/work`; it no longer places a Ticket), `prepare` command, and blocked commands. */
+/** Bounds of a routine's command timeout, in seconds. */
+export const ROUTINE_TIMEOUT_SECONDS = { min: 5, max: 900 } as const
+/** Bounds of how long a routine run waits for a person's confirmation, in hours. */
+export const ROUTINE_CONFIRM_HOURS = { min: 1, max: 720 } as const
+/** The default number of hours a routine run waits for a person's confirmation. */
+export const ROUTINE_CONFIRM_HOURS_DEFAULT = 24
+/** The default word that confirms a routine run. */
+export const ROUTINE_CONFIRM_KEYWORD = '确认'
+/**
+ * A regular expression a message is matched against, refused when it does not compile: a routine is matched on the message
+ * path, so an unreadable expression would either run commands on no message or throw where nobody sees it.
+ */
+const RoutinePatternSchema = z.string().trim().min(1).max(500)
+  .refine(value => { try { new RegExp(value); return true } catch { return false } }, 'The match must be a regular expression that compiles')
+/** Which messages a routine answers: the conversation, optionally one sender and one pattern within the message. */
+export const RoutineMatchSchema = z.object({
+  /** `openConversationId` of the conversation, as the Source reports it. */
+  group: z.string().trim().min(1).max(200),
+  /** One platform ID or the sender's display name; empty answers anyone in the conversation. */
+  sender: z.string().trim().min(1).max(200).optional(),
+  /** A regular expression the message text must match; empty answers every message the other fields already select. */
+  matches: RoutinePatternSchema.optional(),
+}).strict()
+/** The command a routine runs when a message matches. */
+export const RoutineCommandSchema = z.object({
+  /**
+   * A command line run through the system shell (`/bin/sh -c`), in the orchestrator's own working directory and with its
+   * environment. It is trusted configuration: it runs with this process's permissions, not the Executor's sandbox.
+   */
+  command: z.string().trim().min(1).max(4000),
+  /** `message` feeds the message that matched to the command's stdin; `none` leaves stdin empty. */
+  stdin: z.enum(['message', 'none']).default('none'),
+  /** How long the command may run before it is stopped. */
+  timeoutSeconds: z.number().int().min(ROUTINE_TIMEOUT_SECONDS.min).max(ROUTINE_TIMEOUT_SECONDS.max).default(120),
+}).strict()
+/** Where a routine's result goes: a conversation ID of the same Source. */
+export const RoutineReportSchema = z.object({ to: z.string().trim().min(1).max(200) }).strict()
+/** The confirmation a routine's run waits for, and the command that confirmation runs. */
+export const RoutineConfirmSchema = z.object({
+  /** The word a person writes, alone or before `#N`; also accepted as `<keyword> <routine name> #N`. */
+  keyword: z.string().trim().min(1).max(20).default(ROUTINE_CONFIRM_KEYWORD),
+  /** A command line, run under the same shell and stdin rule as the routine's own command. */
+  command: z.string().trim().min(1).max(4000),
+  /** How long the run waits for its confirmation before it expires. */
+  ttlHours: z.number().int().min(ROUTINE_CONFIRM_HOURS.min).max(ROUTINE_CONFIRM_HOURS.max).default(ROUTINE_CONFIRM_HOURS_DEFAULT),
+}).strict()
+/**
+ * One automation rule: a message in a conversation matching `when` runs `run.command` and reports into `report.to`,
+ * without opening a Ticket. A rule that also states `confirm` waits for a person's word before running its second command.
+ */
+export const RoutineSchema = z.object({
+  /** Stable ID, referenced by the run records and by a confirmation that names the routine. */
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+  name: z.string().trim().min(1).max(LIMITS.ruleName),
+  /** A disabled rule is kept in the list and never matched. */
+  enabled: z.boolean().default(true),
+  when: RoutineMatchSchema,
+  run: RoutineCommandSchema,
+  report: RoutineReportSchema,
+  confirm: RoutineConfirmSchema.optional(),
+}).strict()
+export type Routine = z.infer<typeof RoutineSchema>
+/** Executor settings: worker model, concurrency, the work root the project index scans (empty defaults to `<stateDir>/work`; it no longer places a Ticket), `prepare` command, blocked commands, and the routines this installation runs on matching messages. */
 export const ExecutorConfigSchema = z.object({
   model: RoleModelSchema.nullable().default(null),
   maxWorkers: z.number().int().min(LIMITS.maxWorkers.min).max(LIMITS.maxWorkers.max).default(3),
@@ -118,6 +180,13 @@ export const ExecutorConfigSchema = z.object({
    * worker alone, and the plugin decides how its settings and credentials are found.
    */
   workerPlugins: z.array(z.string().regex(/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/)).default([]),
+  /**
+   * Automation rules this installation runs. They belong to the Executor, not to a Source: a rule names a conversation and
+   * runs a command, and belongs to whatever Source can address that conversation. A matching message is taken by its rule
+   * before the Policy judges it, so a rule reports without opening a Ticket.
+   */
+  routines: z.array(RoutineSchema).refine(routines => new Set(routines.map(routine => routine.id)).size === routines.length, 'Duplicate routine IDs')
+    .default([]),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

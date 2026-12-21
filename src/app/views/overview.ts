@@ -4,12 +4,15 @@ import type { Health } from '../../sources/host.ts'
 import type { Localized } from '../../sources/kind.ts'
 import type { SetupProblem } from '../../setup.ts'
 import { anyoneAllowed } from '../../policy.ts'
+import { runRow } from '../routines.ts'
 import type { Receipt, Store } from '../store.ts'
 import { awaitingEval, dayAgo, newestFirst, ownersOf, snapshot, threadSummary, type ViewHost } from './records.ts'
 import { sourceHealth, type HealthMap } from './sources.ts'
 import { ticketRow, type ExecutorLoad } from './tickets.ts'
 import { preview } from './text.ts'
 
+/** How many routine runs the overview lists: enough to see a report and the run it confirmed, not a log. */
+const ROUTINE_RUNS = 20
 /** Threads whose latest decision since `since` is an undismissed `unavailable` eval and that are neither evaluating nor queued. */
 function unjudged(store: Store, since: string): { thread: Thread; decision: Decision }[] {
   const seen = new Set<string>()
@@ -74,7 +77,8 @@ function outgoingProblems(store: Store): OutgoingProblem[] {
   return [...found.values()]
 }
 /**
- * Builds the operator overview: active system problems, tickets awaiting human action, executor load, and 24-hour trigger flow.
+ * Builds the operator overview: active system problems, the newest routine runs, tickets awaiting human action, executor
+ * load, and 24-hour trigger flow.
  * @param setup - Setup problem to surface first (where setup stopped, or a Source paused by setup).
  */
 export function overview(host: ViewHost, health: HealthMap, policyVersionValue: string, load: ExecutorLoad, setup?: SetupProblem) {
@@ -110,6 +114,8 @@ export function overview(host: ViewHost, health: HealthMap, policyVersionValue: 
   const judgement = store.read.flow(since)
   return {
     problems,
+    // The newest routine runs, with the status each holds now: one waiting for a confirmation past its deadline is expired.
+    routines: { runs: store.routines.recent(ROUTINE_RUNS).map(run => runRow(run, Date.now())) },
     person: open.filter(ticket => ticketStage(ticket).stage === 'person').map(ticket => ticketRow(view, ticket)),
     executor: { ...load, maxWorkers: settings.executor.maxWorkers, idle: open.filter(ticket => ticketStage(ticket).stage === 'idle').length },
     flow: { received, filtered, triggers: received - filtered, judged: judgement.judged, accepted: judgement.accepted,

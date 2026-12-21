@@ -1,0 +1,307 @@
+/** Routine rules: which messages they answer, the commands they run, the reports they send, and the confirmations they wait for. */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { Routines, clampWords, confirmAttempt, routineGate, runRow } from '../src/app/routines.ts'
+import { Store } from '../src/app/store.ts'
+import { HealthBoard } from '../src/infra/health.ts'
+import { IM_WORDS, wordCount } from '../src/infra/text.ts'
+import { z } from 'zod'
+import { RoutineSchema, SettingsSchema, type Routine } from '../src/policy.ts'
+import type { OutboundMessage, Trigger } from '../src/core/index.ts'
+import { overview } from '../src/app/views/overview.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { feishuKind } from '../src/sources/feishu.ts'
+import { CHAT, feishu, startRuntime, type Host } from './fixtures/host.ts'
+import type { ReceiveResult } from '../src/core/index.ts'
+
+const GROUP = 'cid-sales'
+const REPORT = 'cid-ops'
+let directory: string
+let store: Store
+let board: HealthBoard
+let messages: OutboundMessage[]
+let clock: number
+let abort: AbortController
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), 'orchestrator-routines-'))
+  store = new Store(join(directory, 'orchestrator.sqlite'))
+  board = new HealthBoard()
+  messages = []
+  clock = Date.parse('2026-03-01T00:00:00Z')
+  abort = new AbortController()
+})
+afterEach(() => { abort.abort(); store.close(); rmSync(directory, { recursive: true, force: true }) })
+
+/** A rule as one test writes it: the settings fill every value it leaves out. */
+type RuleInput = Partial<z.input<typeof RoutineSchema>>
+/** A rule of the shape the settings carry, with the values one test changes. */
+const rule = (overrides: RuleInput = {}): Routine => RoutineSchema.parse({ id: 'report', name: '报备',
+  when: { group: GROUP, matches: '^报备' }, run: { command: 'printf ok' }, report: { to: REPORT }, ...overrides })
+/** The rules as the settings would hold them. */
+const routines = (list: Routine[]): Routines => new Routines({ store, outbox: { send: message => { messages.push(message) } },
+  health: board.claim('routines'), rules: () => list, now: () => clock, lifetime: abort.signal })
+/** A message in the sales group, from a person, as the DingTalk Source hands it over. */
+const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({ id: 'dingtalk:m1', source: 'dingtalk',
+  threads: [{ source: 'dingtalk', id: `dingtalk:${GROUP}` }], actor: { source: 'dingtalk', id: 'staff-1' }, human: true,
+  at: '2026-03-01T00:00:00.000Z', text: '报备：明天 10 点开售',
+  channel: { source: 'dingtalk', thread: `dingtalk:${GROUP}`, address: { conversationId: GROUP } },
+  meta: { conversationId: GROUP, messageId: 'm1', senderName: '王云鹤', actorIds: ['staff-1'] }, ...overrides })
+/** A message written in the group the reports go to. */
+const confirmation = (text: string, id = 'm2'): Trigger => trigger({ id: `dingtalk:${id}`, text,
+  channel: { source: 'dingtalk', thread: `dingtalk:${REPORT}`, address: { conversationId: REPORT } },
+  meta: { conversationId: REPORT, messageId: id, senderName: '王云鹤' } })
+
+it('runs the command of a matching message and reports what it printed', async () => {
+  const runner = routines([rule({ run: { command: 'printf "部署完成"', stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ routine: 'report', routineName: '报备', number: 1, message: 'dingtalk:m1',
+    group: GROUP, report: REPORT, status: 'succeeded', outcome: { exitCode: 0, summary: '部署完成' } }])
+  expect(messages).toHaveLength(1)
+  expect(messages[0]).toMatchObject({ kind: 'notice', purpose: 'answer',
+    channel: { source: 'dingtalk', thread: `dingtalk:${REPORT}`, address: { conversationId: REPORT } } })
+  expect(messages[0]!.text).toContain('例行任务「报备」#1 执行成功（退出码 0）')
+  expect(messages[0]!.text).toContain('部署完成')
+  expect(store.routines.recent()[0]!.startedAt).toBe('2026-03-01T00:00:00.000Z')
+  expect(store.routines.recent()[0]!.endedAt).toBeDefined()
+})
+
+it('leaves every message no rule answers to the Policy, and takes only the one a rule does', async () => {
+  const runner = routines([rule()])
+  const engine = vi.fn((_trigger: Trigger): ReceiveResult => 'stored')
+  const gate = routineGate(runner, engine)
+  // A rule takes its message before the Engine sees it; every other message reaches the Engine unchanged.
+  expect(gate(trigger())).toBe('stored')
+  expect(engine).not.toHaveBeenCalled()
+  expect(gate(trigger({ id: 'dingtalk:m9', meta: { conversationId: GROUP, messageId: 'm9' }, text: '帮我修个错别字' }))).toBe('stored')
+  expect(engine).toHaveBeenCalledTimes(1)
+  await runner.stop()
+  expect(store.routines.recent()).toHaveLength(1)
+})
+
+it('answers only a person, in the configured conversation, from the configured sender', async () => {
+  const runner = routines([rule({ when: { group: GROUP, sender: 'staff-1', matches: '^报备' } })])
+  expect(runner.handle(trigger({ human: false }))).toBe(false)
+  expect(runner.handle(trigger({ meta: { conversationId: 'cid-other', messageId: 'm3' } }))).toBe(false)
+  expect(runner.handle(trigger({ actor: { source: 'dingtalk', id: 'staff-2' }, meta: { conversationId: GROUP, messageId: 'm4' } }))).toBe(false)
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toHaveLength(1)
+})
+
+it('refuses a rule whose pattern does not compile, its command empty, or its timeout out of range', () => {
+  expect(() => rule({ when: { group: GROUP, matches: '(' } })).toThrow(/regular expression that compiles/)
+  expect(() => rule({ run: { command: '  ' } })).toThrow()
+  expect(() => rule({ run: { command: 'true', timeoutSeconds: 2 } })).toThrow()
+  expect(() => rule({ run: { command: 'true', timeoutSeconds: 901 } })).toThrow()
+  expect(() => rule({ confirm: { command: '', } })).toThrow()
+  // The same refusals hold when the settings are saved, which is the only way a rule reaches this installation.
+  const executor = SettingsSchema.parse({}).executor
+  expect(() => SettingsSchema.parse({ executor: { ...executor, routines: [{ ...rule(), when: { group: GROUP, matches: '[' } }] } }))
+    .toThrow(/regular expression that compiles/)
+  expect(() => SettingsSchema.parse({ executor: { ...executor, routines: [rule(), rule()] } })).toThrow('Duplicate routine IDs')
+})
+
+it('answers one message once: a reread after a restart runs nothing again', async () => {
+  const file = join(directory, 'runs.txt')
+  const runner = routines([rule({ run: { command: `printf x >> '${file}'; printf done`, stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  // The same message arrives again, as a poller's overlap or a restart re-read delivers it.
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(readFileSync(file, 'utf8')).toBe('x')
+  expect(store.routines.recent()).toHaveLength(1)
+  expect(messages).toHaveLength(1)
+})
+
+it('reports a non-zero exit as failed and records it as a system problem', async () => {
+  const runner = routines([rule({ run: { command: "printf 'token 过期' >&2; exit 3", stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, exitCode: 3, error: '退出码 3' } }])
+  expect(messages[0]!.text).toContain('例行任务「报备」#1 执行失败：退出码 3')
+  expect(messages[0]!.text).toContain('token 过期')
+  expect(board.all.routines).toMatchObject({ state: 'error', detail: 'Routine "报备" #1 failed: 退出码 3' })
+})
+
+it('reports an empty output as failed, because a person would have nothing to read', async () => {
+  const runner = routines([rule({ run: { command: 'true', stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, exitCode: 0, error: '命令没有输出' } }])
+  expect(messages[0]!.text).toContain('执行失败：命令没有输出')
+})
+
+it('stops a command at its timeout and reports that instead of its output', async () => {
+  const runner = routines([rule({ run: { command: 'sleep 30', stdin: 'none', timeoutSeconds: 5 } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, timedOut: true, error: '超时（超过 5 秒）' } }])
+  expect(messages[0]!.text).toContain('超时（超过 5 秒）')
+  expect(board.all.routines).toMatchObject({ state: 'error' })
+}, 20_000)
+
+it('feeds the message to a command that asks for it', async () => {
+  const runner = routines([rule({ run: { command: 'cat', stdin: 'message' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.outcome).toMatchObject({ ok: true, summary: '报备：明天 10 点开售' })
+})
+
+it('cuts a command output to the words one message carries', async () => {
+  expect(clampWords('a b c', 2)).toBe('a b…')
+  expect(clampWords('a b c', 9)).toBe('a b c')
+  const long = Array.from({ length: 400 }, (_, index) => `第${index}行`).join('\n')
+  expect(wordCount(clampWords(long, 20))).toBeLessThanOrEqual(20)
+  const runner = routines([rule({ run: { command: `printf '%s' '${long}'`, stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(wordCount(messages[0]!.text)).toBeLessThanOrEqual(IM_WORDS)
+  // The message carries the beginning of the output, not all of it.
+  expect(messages[0]!.text).toContain('第0行')
+  expect(messages[0]!.text).not.toContain('第399行')
+})
+
+it('numbers runs per rule, settling the number before the command ends', async () => {
+  const runner = routines([rule({ run: { command: 'sleep 0.4; printf ok', stdin: 'none' } }),
+    rule({ id: 'alert', name: '预警', when: { group: GROUP, matches: '^预警' } })])
+  runner.handle(trigger())
+  runner.handle(trigger({ id: 'dingtalk:m5', meta: { conversationId: GROUP, messageId: 'm5' } }))
+  runner.handle(trigger({ id: 'dingtalk:m6', text: '预警：磁盘要满', meta: { conversationId: GROUP, messageId: 'm6' } }))
+  // Both runs of the rule are numbered while their commands still run, so two that finish together cannot collide.
+  expect(store.routines.recent().map(run => [run.routine, run.number, run.status])).toEqual([['alert', 1, 'running'],
+    ['report', 2, 'running'], ['report', 1, 'running']])
+  await runner.stop()
+  expect(store.routines.recent().map(run => [run.routine, run.number, run.status])).toEqual([['alert', 1, 'succeeded'],
+    ['report', 2, 'succeeded'], ['report', 1, 'succeeded']])
+})
+
+it('waits for a confirmation, runs its command, and reports both steps', async () => {
+  const file = join(directory, 'merged.txt')
+  const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了` } })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ status: 'pending', number: 1, expiresAt: '2026-03-02T00:00:00.000Z' }])
+  expect(messages.at(-1)!.text).toContain('回复「确认 #1」执行下一步；24 小时内有效。')
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toMatchObject([{ status: 'confirmed', confirmed: { by: 'staff-1', outcome: { ok: true, exitCode: 0 } } }])
+  expect(readFileSync(file, 'utf8')).toBe('merged')
+  expect(messages.at(-1)!.text).toContain('确认 #1 已执行（「报备」下一步，退出码 0）')
+  expect(board.all.routines).toMatchObject({ state: 'ready' })
+})
+
+it('accepts the bare word while one run waits, and asks for a number when several do', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } }),
+    rule({ id: 'alert', name: '预警', when: { group: GROUP, matches: '^预警' }, confirm: { command: 'printf cleared' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  // One run waits: the word alone names it.
+  expect(runner.handle(confirmation('确认', 'm2'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent().filter(run => run.status === 'confirmed')).toHaveLength(1)
+  // Two wait, each first of its own rule: the bare word is refused, and naming the rule settles it.
+  runner.handle(trigger({ id: 'dingtalk:m7', meta: { conversationId: GROUP, messageId: 'm7' } }))
+  runner.handle(trigger({ id: 'dingtalk:m8', text: '预警：磁盘要满', meta: { conversationId: GROUP, messageId: 'm8' } }))
+  await runner.stop()
+  const refused = messages.length
+  expect(runner.handle(confirmation('确认', 'm9'))).toBe(true)
+  expect(messages).toHaveLength(refused + 1)
+  // Numbers are per rule, so the newest run of each rule waits here.
+  expect(messages.at(-1)!.text).toContain('有多条待确认（#1、#2）')
+  expect(runner.handle(confirmation('确认 预警 #1', 'm10'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent().find(run => run.routine === 'alert')!.status).toBe('confirmed')
+  expect(store.routines.recent().find(run => run.routine === 'report' && run.number === 2)!.status).toBe('pending')
+})
+
+it('refuses a confirmation after its deadline, and runs nothing', async () => {
+  const file = join(directory, 'merged.txt')
+  const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了`, ttlHours: 1 } })])
+  runner.handle(trigger())
+  await runner.stop()
+  clock += 2 * 3_600_000
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('确认 #1 未执行：1 小时内没有确认，已过期。')
+  expect(store.routines.recent()[0]!.status).toBe('expired')
+  expect(() => readFileSync(file, 'utf8')).toThrow()
+  expect(board.all.routines).toMatchObject({ state: 'error', detail: 'Routine "报备" #1 expired without confirmation' })
+  // The panel reads the same lapse as expired, without a write.
+  expect(runRow(store.routines.recent()[0]!, clock).status).toBe('expired')
+})
+
+it('runs one confirmation once, and refuses the number afterwards', async () => {
+  const file = join(directory, 'merged.txt')
+  const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了` } })])
+  runner.handle(trigger())
+  await runner.stop()
+  runner.handle(confirmation('确认 #1', 'm2'))
+  await runner.stop()
+  expect(runner.handle(confirmation('确认 #1', 'm3'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('确认 #1 未执行：这条已经确认过了。')
+  expect(readFileSync(file, 'utf8')).toBe('merged')
+})
+
+it('refuses a number no run waits for', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  expect(runner.handle(confirmation('确认 #9'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('没有待确认的 #9；请核对编号。')
+  expect(store.routines.recent()).toEqual([])
+})
+
+it('reads the three shapes a confirmation takes', () => {
+  const report = rule({ confirm: { command: 'printf merged' } })
+  const alert = rule({ id: 'alert', name: '预警', confirm: { keyword: '执行', command: 'printf cleared' } })
+  expect(confirmAttempt([report, alert], '确认 #3')).toEqual({ number: 3 })
+  expect(confirmAttempt([report, alert], '确认 报备 #3')).toMatchObject({ number: 3, routine: { id: 'report' } })
+  expect(confirmAttempt([report, alert], '确认')).toEqual({})
+  expect(confirmAttempt([report, alert], '执行 预警 #2')).toMatchObject({ number: 2, routine: { id: 'alert' } })
+  expect(confirmAttempt([report, alert], '确认一下')).toBeUndefined()
+  expect(confirmAttempt([report, alert], '报备：明天 10 点开售')).toBeUndefined()
+})
+
+it('lists the newest runs on the overview, beside the problem a failed one raises', async () => {
+  const runner = routines([rule({ run: { command: 'printf boom >&2; exit 3', stdin: 'none' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const sources = new SourceRegistry(() => store.settings())
+  sources.register(feishuKind)
+  const view = overview({ store, sources, links: () => ({ url: 'https://example.test/m', label: { zh: '消息', en: 'Message' } }) },
+    board.all, 'v1', { running: 0, queued: 0 }, undefined)
+  expect(view.routines.runs).toMatchObject([{ routine: 'report', number: 1, message: 'dingtalk:m1', status: 'failed',
+    startedAt: '2026-03-01T00:00:00.000Z', summary: 'boom' }])
+  expect(view.problems).toContainEqual({ kind: 'runtime-error', name: 'routines', detail: 'Routine "报备" #1 failed: 退出码 3' })
+})
+
+let h: Host | undefined
+afterEach(async () => { await h?.stop(); h = undefined })
+
+it('answers a rule\'s message without opening a ticket, while the next request still reaches the Policy', async () => {
+  h = await startRuntime(seeded => {
+    const settings = seeded.settings()
+    seeded.saveSettings({ ...settings, executor: { ...settings.executor, routines: [RoutineSchema.parse({ id: 'report', name: '报备',
+      when: { group: CHAT, matches: '^报备' }, run: { command: 'printf 开售护航已就绪' }, report: { to: CHAT } })] } })
+  })
+  const report = feishu('1', '报备：明天 10 点开售', { mentions: [] })
+  expect(h.runtime.receive(report)).toBe('stored')
+  await h.runtime.routines.stop()
+  // The rule answered it: no Trigger reached the Engine, so there is no candidate, no Eval and no Ticket.
+  expect(h.candidates()).toEqual([])
+  expect(h.runtime.store.tickets.list()).toEqual([])
+  expect(h.runtime.store.triggers.get(report.id)).toBeUndefined()
+  expect(h.runtime.store.routines.recent()).toMatchObject([{ routine: 'report', number: 1, message: report.id, status: 'succeeded' }])
+  const queued = h.runtime.store.db.prepare('SELECT value FROM outbox').all().map(row => JSON.parse(String(row.value)) as OutboundMessage)
+  expect(queued).toMatchObject([{ kind: 'notice', purpose: 'answer', channel: { source: 'feishu', address: { chatId: CHAT } } }])
+  expect(queued[0]!.text).toContain('例行任务「报备」#1 执行成功（退出码 0）')
+  // A message no rule answers takes the Policy's path, exactly as before the rules existed.
+  const request = feishu('2', '@bot 修一下回归')
+  h.runtime.receive(request)
+  await h.runtime.idle()
+  expect(h.candidates()).toEqual([request.id])
+})

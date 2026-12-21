@@ -1,0 +1,456 @@
+/**
+ * Automation rules (`executor.routines`): a person's message that matches a rule runs a command and reports the result
+ * into a conversation, and never becomes a request for work. A rule that states `confirm` waits for a person's word
+ * before running its second command, quoted by the run's per-rule number.
+ */
+import { spawn } from 'node:child_process'
+import { key, type ChannelRef, type ReceiveResult, type Trigger } from '../core/index.ts'
+import type { HealthEntry } from '../infra/health.ts'
+import { IM_WORDS, escapeRegExp, sameName, wordCount } from '../infra/text.ts'
+import { actorAliases, type Routine } from '../policy.ts'
+import type { Outbox } from './outbox.ts'
+import type { Store } from './store.ts'
+
+/** How a routine run stands: its command is running or finished, then it waits for a confirmation, which ran or expired. */
+export type RoutineRunStatus = 'running' | 'succeeded' | 'failed' | 'pending' | 'confirmed' | 'expired'
+/** What one command of a routine produced, as the run record and the report keep it. */
+export interface RoutineOutcome {
+  /** Whether the command exited zero and printed something: an empty output leaves a person nothing to read. */
+  ok: boolean
+  exitCode: number | null
+  timedOut: boolean
+  /** The output's beginning, already cut to what one message carries. */
+  summary: string
+  /** Why the command failed, in the words the report used. */
+  error?: string
+}
+/** One routine run: the message that matched a rule, the command it ran, and what became of it. */
+export interface RoutineRun {
+  /** Stable key of the rule and the message, so one message starts at most one run. */
+  id: string
+  /** The rule's ID; a rule edited under the same ID keeps answering for these runs. */
+  routine: string
+  /** The rule's name at the time of the run, which the reports and the records quote. */
+  routineName: string
+  /** The report number people quote; unique within its rule and never reused. */
+  number: number
+  /** ID of the message that started the run, as the Source recorded it. */
+  message: string
+  /** Source kind that received the message, whose Channel carries the report. */
+  source: string
+  /** Conversation the message was written in. */
+  group: string
+  /** Conversation the report went to; a confirmation is written there. */
+  report: string
+  status: RoutineRunStatus
+  startedAt: string
+  endedAt?: string
+  outcome?: RoutineOutcome
+  /** When a run waiting for its confirmation stops being confirmable. */
+  expiresAt?: string
+  /** The person who confirmed, and the command their confirmation ran; `outcome` is absent while it still runs. */
+  confirmed?: { at: string; by: string; outcome?: RoutineOutcome }
+}
+/** A run as the overview lists it: the record with the status read at that moment, because a lapsed wait is expired. */
+export interface RoutineRunRow {
+  id: string
+  routine: string
+  routineName: string
+  number: number
+  message: string
+  group: string
+  report: string
+  status: RoutineRunStatus
+  startedAt: string
+  endedAt?: string
+  exitCode?: number | null
+  summary: string
+  /** When a confirmation is still accepted until. */
+  expiresAt?: string
+  confirm?: { at: string; by: string; ok?: boolean }
+}
+
+/** One command's captured result, before it is turned into a report. */
+interface ShellOutcome { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; error?: string }
+/** How much of a command's output is kept: a report quotes a summary, not a log. */
+const MAX_OUTPUT = 64 * 1024
+/** How long a command that ignored SIGTERM is given before it is killed outright. */
+const KILL_GRACE_MS = 2_000
+/** How the shutdown of this orchestrator reads as a command's outcome. */
+const STOPPED = '命令没有跑完：orchestrator 已停止'
+const nowIso = (ms: number): string => new Date(ms).toISOString()
+
+/**
+ * Runs one configured command line through `/bin/sh -c`, in this process's environment, feeding `stdin` and stopping the
+ * command at `timeoutMs`. Output is captured up to `MAX_OUTPUT` and then dropped, because a report quotes a summary.
+ * @param command The command line as the rule configured it; it is trusted configuration, run with this process's rights.
+ * @param options The text for stdin (absent leaves it empty), the time limit, and the signal that stops the work.
+ * @returns The captured output and how the command ended.
+ */
+export function shell(command: string, options: { stdin?: string | undefined; timeoutMs: number; signal: AbortSignal }):
+  Promise<ShellOutcome> {
+  return new Promise(resolve => {
+    const child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', 'pipe', 'pipe'], env: process.env })
+    let stdout = '', stderr = '', timedOut = false, settled = false
+    let kill: ReturnType<typeof setTimeout> | undefined
+    const append = (current: string, chunk: Buffer): string =>
+      current.length >= MAX_OUTPUT ? current : current + chunk.toString('utf8').slice(0, MAX_OUTPUT - current.length)
+    const finish = (exitCode: number | null, error?: string): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(kill)
+      options.signal.removeEventListener('abort', stop)
+      resolve({ exitCode, stdout: stdout.trim(), stderr: stderr.trim(), timedOut, ...error ? { error } : {} })
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+      kill = setTimeout(() => { child.kill('SIGKILL') }, KILL_GRACE_MS)
+      kill.unref()
+    }, options.timeoutMs)
+    // Shutdown kills the command and resolves without waiting for its end, so a stopped orchestrator never hangs on it.
+    const stop = (): void => {
+      child.kill('SIGKILL')
+      kill = setTimeout(() => { finish(null, STOPPED) }, KILL_GRACE_MS)
+      kill.unref()
+    }
+    child.stdout.on('data', (chunk: Buffer) => { stdout = append(stdout, chunk) })
+    child.stderr.on('data', (chunk: Buffer) => { stderr = append(stderr, chunk) })
+    child.on('error', error => { finish(null, error.message) })
+    child.on('close', code => { finish(code) })
+    // A command that exits before reading its input makes writing to it fail; that is the command's outcome, not ours.
+    child.stdin.on('error', () => { /* The command closed stdin before it was written. */ })
+    if (options.signal.aborted) stop()
+    else options.signal.addEventListener('abort', stop, { once: true })
+    child.stdin.end(options.stdin === undefined ? '' : `${options.stdin.replace(/\s+$/, '')}\n`)
+  })
+}
+
+/**
+ * Shortens text to at most `budget` words, keeping whole lines where it can and cutting the line it must.
+ * @param text The text, such as a command's output.
+ * @param budget The words the message has left for it.
+ * @returns The text, with an ellipsis where something was cut.
+ */
+export function clampWords(text: string, budget: number): string {
+  if (budget <= 0 || !text.trim()) return ''
+  const kept: string[] = []
+  let used = 0
+  for (const line of text.split('\n').map(line => line.trimEnd()).filter(line => line.trim().length > 0)) {
+    const words = wordCount(line)
+    const room = budget - used
+    if (words <= room) { kept.push(line); used += words; continue }
+    if (room > 0) kept.push(cutWords(line, room))
+    return kept.join('\n')
+  }
+  return kept.join('\n')
+}
+
+/** Cuts one line to `room` words, by the longest prefix that fits. */
+function cutWords(line: string, room: number): string {
+  if (wordCount(line) <= room) return line
+  let low = 0, high = line.length
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (wordCount(line.slice(0, middle)) <= room) low = middle
+    else high = middle - 1
+  }
+  return `${line.slice(0, low).trimEnd()}…`
+}
+
+/**
+ * What each Source kind calls the conversation a message was written in: the key of its Trigger's `meta`, and the key of
+ * its Channel address a report to that conversation is written under. A kind this installation does not name is read by the
+ * chat Sources' own vocabulary, `conversationId`.
+ */
+const CONVERSATIONS: Readonly<Record<string, { meta: string; address: string }>> = {
+  dingtalk: { meta: 'conversationId', address: 'conversationId' },
+  feishu: { meta: 'chatId', address: 'chatId' },
+}
+/** The two keys the Source of `source` names one of its conversations by. */
+const conversationKeys = (source: string): { meta: string; address: string } =>
+  CONVERSATIONS[source] ?? { meta: 'conversationId', address: 'conversationId' }
+
+/** The conversation a Trigger was written in, as its Source recorded it; empty when the Source names none. */
+function conversationOf(trigger: Trigger): string {
+  const keys = conversationKeys(trigger.source)
+  // `meta` names the conversation the message was written in; the address may name another one its replies answer in.
+  const id = trigger.meta[keys.meta] ?? trigger.channel?.address[keys.address]
+  return typeof id === 'string' ? id : ''
+}
+
+/** Whether `sender` names the message's sender by one of their IDs, or by the name the platform showed. */
+function senderIs(trigger: Trigger, sender: string): boolean {
+  return [trigger.actor.id, ...actorAliases(trigger.meta), String(trigger.meta.senderName ?? '')]
+    .some(id => id.length > 0 && sameName(id, sender))
+}
+
+/** Whether a message belongs to a rule: its conversation, optionally its sender, and its text. */
+function matches(routine: Routine, trigger: Trigger, conversation: string, text: string): boolean {
+  if (routine.when.group !== conversation) return false
+  if (routine.when.sender && !senderIs(trigger, routine.when.sender)) return false
+  // The pattern is validated when the settings are saved, so it compiles here.
+  return routine.when.matches ? new RegExp(routine.when.matches).test(text) : true
+}
+
+/** A person's confirmation, as the rule's words read it: the number it quotes, and the rule it names when it names one. */
+interface ConfirmAttempt { number?: number; routine?: Routine }
+
+/**
+ * Reads `text` as a confirmation of one of `rules`: `<keyword> <name> #N`, `<keyword> #N`, or the keyword alone.
+ * @param rules The rules whose reports go to the conversation the text was written in.
+ * @param text The message text, with its whitespace normalized.
+ * @returns What the message confirms, or `undefined` when it is not a confirmation at all.
+ */
+export function confirmAttempt(rules: readonly Routine[], text: string): ConfirmAttempt | undefined {
+  for (const routine of rules) {
+    const found = new RegExp(`^${escapeRegExp(routine.confirm!.keyword)}\\s+${escapeRegExp(routine.name)}\\s*(?:#|＃)?\\s*(\\d{1,9})$`, 'i').exec(text)
+    if (found) return { number: Number(found[1]), routine }
+  }
+  for (const routine of rules) {
+    const keyword = escapeRegExp(routine.confirm!.keyword)
+    const found = new RegExp(`^${keyword}\\s*(?:#|＃)?\\s*(\\d{1,9})$`, 'i').exec(text)
+    if (found) return { number: Number(found[1]) }
+    if (new RegExp(`^${keyword}$`, 'i').test(text)) return {}
+  }
+  return undefined
+}
+
+/** What `Routines` reads and writes: the runs, the rules in force, the report Channel, and the health it reports to. */
+export interface RoutineHost {
+  readonly store: Pick<Store, 'routines'>
+  readonly outbox: Pick<Outbox, 'send'>
+  /** Reports a failed run as a system problem, and a run that succeeded as healthy again. */
+  readonly health: HealthEntry
+  /** The rules in force, read on every message so a saved change takes effect without a restart. */
+  readonly rules: () => readonly Routine[]
+  /** The current time in milliseconds. */
+  readonly now: () => number
+  /** Aborted when the orchestrator stops: a running command is killed and its run recorded as failed. */
+  readonly lifetime: AbortSignal
+}
+
+/**
+ * Answers matching messages with a configured command and reports the result, independently of Tickets.
+ * `Runtime` hands every Trigger to `handle` before the Engine sees it, and the commands run in the background, so a
+ * Source's read loop never waits for one.
+ */
+export class Routines {
+  private readonly running = new Set<Promise<void>>()
+  constructor(private readonly host: RoutineHost) {}
+
+  /**
+   * Takes a message that a rule answers, or that confirms one, so the Engine never judges it as a request for work.
+   * @param trigger The message a Source received.
+   * @returns Whether the message belongs to a routine; a `false` message continues to the Engine unchanged.
+   */
+  handle(trigger: Trigger): boolean {
+    if (this.host.lifetime.aborted) return false
+    // A routine answers a person. A bot's message, or the agent's own report read back, would otherwise let a rule answer itself.
+    if (!trigger.human) return false
+    const rules = this.host.rules().filter(rule => rule.enabled)
+    if (!rules.length) return false
+    const conversation = conversationOf(trigger)
+    const text = trigger.text.replace(/\s+/g, ' ').trim()
+    if (!conversation || !text) return false
+    const confirmable = rules.filter(rule => rule.confirm && rule.report.to === conversation)
+    const attempt = confirmable.length ? confirmAttempt(confirmable, text) : undefined
+    if (attempt) { this.confirm(trigger, attempt, conversation); return true }
+    const routine = rules.find(rule => matches(rule, trigger, conversation, text))
+    if (!routine) return false
+    this.start(routine, trigger, conversation)
+    return true
+  }
+
+  /** Waits for the commands this process started, after shutdown aborted them. */
+  async stop(): Promise<void> { await Promise.allSettled([...this.running]) }
+
+  /** Records a run for a matching message and answers it in the background. */
+  private start(routine: Routine, trigger: Trigger, conversation: string): void {
+    const run = this.host.store.routines.start({
+      id: key('routine-run', routine.id, trigger.id), routine: routine.id, routineName: routine.name, message: trigger.id,
+      source: trigger.source, group: conversation, report: routine.report.to, status: 'running', startedAt: nowIso(this.host.now()),
+    })
+    // A message that already started a run is that run's: a Source that rereads it after a restart runs nothing again.
+    if (!run) return
+    this.track(this.execute(routine, trigger, run))
+  }
+
+  /** Runs a rule's command for a started run, then records and reports its outcome. */
+  private async execute(routine: Routine, trigger: Trigger, run: RoutineRun): Promise<void> {
+    const raw = await this.command(routine.run.command, routine.run.stdin === 'message' ? trigger.text : undefined,
+      routine.run.timeoutSeconds * 1000)
+    const built = this.compose(raw, routine.run.timeoutSeconds, routine.confirm
+      ? `回复「${routine.confirm.keyword} #${run.number}」执行下一步；${routine.confirm.ttlHours} 小时内有效。` : '',
+    found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
+      : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
+    const ended = this.host.now()
+    const done: RoutineRun = { ...run, endedAt: nowIso(ended), outcome: built.outcome,
+      // A failed run waits for nobody: there is nothing a person would confirm.
+      status: built.ok ? routine.confirm ? 'pending' : 'succeeded' : 'failed',
+      ...built.ok && routine.confirm
+        ? { expiresAt: nowIso(ended + routine.confirm.ttlHours * 3_600_000) } : {} }
+    this.host.store.routines.save(done)
+    this.send({ source: run.source, report: run.report }, key('routine-report', run.id), built.text)
+    this.problem(done, built.ok ? 'succeeded' : `failed: ${built.outcome.error ?? ''}`)
+  }
+
+  /** Takes the one run a confirmation names out of `pending`, and answers with the command it ran or why it ran none. */
+  private confirm(trigger: Trigger, attempt: ConfirmAttempt, conversation: string): void {
+    const rules = this.host.rules()
+    const answer = (text: string): void => {
+      this.send({ source: trigger.source, report: conversation }, key('routine-confirm', trigger.id), text)
+    }
+    const keywordOf = (run: RoutineRun | undefined): string => rules.find(rule => rule.id === run?.routine)?.confirm?.keyword ?? '确认'
+    const pending = this.host.store.routines.pending(conversation)
+    if (attempt.number === undefined) {
+      // Without a number, only one run may be waiting: several would leave the word ambiguous.
+      if (pending.length === 1) return this.accept(pending[0]!, trigger, rules, answer)
+      if (pending.length === 0) return answer('现在没有待确认的例行任务。')
+      return answer(`有多条待确认（${pending.map(run => `#${run.number}`).join('、')}），请回复「${keywordOf(pending[0])} #编号」。`)
+    }
+    const number = attempt.number
+    const waiting = pending.filter(run => run.number === number)
+    const subject = attempt.routine ? waiting.find(run => run.routine === attempt.routine!.id) : waiting.length === 1 ? waiting[0] : undefined
+    if (subject) return this.accept(subject, trigger, rules, answer)
+    // A number is allocated per rule, so #3 may wait in two rules at once; the message then has to name one of them.
+    if (waiting.length > 1) {
+      return answer(`#${number} 在多个例行任务里待确认（${waiting.map(run => run.routineName).join('、')}），`
+        + `请回复「${keywordOf(waiting[0])} <任务名> #${number}」。`)
+    }
+    // The number names a run that no longer waits: its wait is over, or a person already confirmed it.
+    const known = this.host.store.routines.numbered(conversation, number)
+    const asked = known.find(run => run.routine === attempt.routine?.id) ?? known[0]
+    if (asked?.status === 'confirmed') return answer(`确认 #${number} 未执行：这条已经确认过了。`)
+    if (asked && (asked.status === 'expired' || this.lapsed(asked))) {
+      return answer(`确认 #${number} 未执行：已过期（「${asked.routineName}」的等待已结束）。`)
+    }
+    return answer(`没有待确认的 #${number}；请核对编号。`)
+  }
+
+  /** Confirms one waiting run: it must still be in time, and only the first confirmation of it runs the command. */
+  private accept(subject: RoutineRun, trigger: Trigger, rules: readonly Routine[], answer: (text: string) => void): void {
+    const routine = rules.find(rule => rule.id === subject.routine)
+    if (!routine?.confirm) {
+      this.host.store.routines.save({ ...subject, status: 'expired' })
+      return answer(`确认 #${subject.number} 未执行：例行任务「${subject.routineName}」已经不再配置确认。`)
+    }
+    if (this.lapsed(subject)) {
+      const expired: RoutineRun = { ...subject, status: 'expired' }
+      this.host.store.routines.save(expired)
+      this.problem(expired, 'expired without confirmation')
+      return answer(`确认 #${subject.number} 未执行：${routine.confirm.ttlHours} 小时内没有确认，已过期。`)
+    }
+    const claimed: RoutineRun = { ...subject, status: 'confirmed', confirmed: { at: nowIso(this.host.now()), by: trigger.actor.id } }
+    // The claim is a compare-and-set: two confirmations of one number race, and exactly one of them runs the command.
+    if (!this.host.store.routines.claim(claimed)) return answer(`确认 #${subject.number} 未执行：这条已经确认过了。`)
+    this.track(this.perform(routine, claimed, trigger))
+  }
+
+  /** Runs the confirmed command of `run` and records and reports its outcome. */
+  private async perform(routine: Routine, claimed: RoutineRun, trigger: Trigger): Promise<void> {
+    const raw = await this.command(routine.confirm!.command, routine.run.stdin === 'message' ? trigger.text : undefined,
+      routine.run.timeoutSeconds * 1000)
+    const built = this.compose(raw, routine.run.timeoutSeconds, '',
+      found => found.ok ? `确认 #${claimed.number} 已执行（「${routine.name}」下一步，退出码 0）`
+        : `确认 #${claimed.number} 执行失败：${found.error ?? ''}`)
+    const done: RoutineRun = { ...claimed, confirmed: { ...claimed.confirmed!, outcome: built.outcome } }
+    this.host.store.routines.save(done)
+    this.send({ source: claimed.source, report: claimed.report }, key('routine-confirm-report', claimed.id), built.text)
+    this.problem(done, built.ok ? 'confirmed' : `failed: ${built.outcome.error ?? ''}`)
+  }
+
+  /**
+   * Turns a command's raw result into the record and the one message that reports it.
+   * @param raw The command's captured output.
+   * @param timeoutSeconds The limit it ran under, which a timeout names.
+   * @param tail The line the report closes with, such as how to confirm; it keeps words of its own.
+   * @param head Writes the message's first line once the outcome is known.
+   * @returns Whether the command succeeded, what the record keeps, and the message text.
+   */
+  private compose(raw: ShellOutcome, timeoutSeconds: number, tail: string, head: (found: { ok: boolean; error?: string }) => string):
+    { ok: boolean; outcome: RoutineOutcome; text: string } {
+    const ok = raw.exitCode === 0 && !raw.timedOut && raw.stdout.length > 0
+    const error = ok ? undefined : raw.timedOut ? `超时（超过 ${timeoutSeconds} 秒）`
+      : raw.error ?? (raw.exitCode !== 0 ? `退出码 ${raw.exitCode ?? '未知'}` : '命令没有输出')
+    // A failure is explained by what the command said it could not do, a success by what it printed.
+    const body = ok ? raw.stdout : raw.stderr || raw.stdout
+    const first = head({ ok, ...error === undefined ? {} : { error } })
+    let budget = Math.max(0, IM_WORDS - wordCount(first) - wordCount(tail) - 4)
+    let summary = clampWords(body, budget)
+    let text = reportText(first, summary, tail)
+    // Separators and the head's own digits can cost a word or two; shorten the summary until the whole message fits.
+    while (wordCount(text) > IM_WORDS && budget > 0) {
+      budget = Math.max(0, budget - 5)
+      summary = clampWords(body, budget)
+      text = reportText(first, summary, tail)
+    }
+    return { ok, text, outcome: { ok, exitCode: raw.exitCode, timedOut: raw.timedOut, summary, ...error === undefined ? {} : { error } } }
+  }
+
+  /** Whether a run's wait for its confirmation is over. */
+  private lapsed(run: RoutineRun): boolean { return !!run.expiresAt && run.expiresAt <= nowIso(this.host.now()) }
+
+  /** Runs one command line under the shutdown signal of this orchestrator. */
+  private command(command: string, stdin: string | undefined, timeoutMs: number): Promise<ShellOutcome> {
+    return shell(command, { stdin, timeoutMs, signal: this.host.lifetime })
+  }
+
+  /** Queues one message for the conversation a report or a refusal goes to. */
+  private send(from: { source: string; report: string }, id: string, text: string): void {
+    this.host.outbox.send({ id, channel: reportChannel(from.source, from.report), text, kind: 'notice', purpose: 'answer' })
+  }
+
+  /** Reports a run as a system problem when it failed or expired, and clears it when a later one succeeded. */
+  private problem(run: RoutineRun, state: string): void {
+    const healthy = state === 'succeeded' || state === 'confirmed'
+    this.host.health.set({ state: healthy ? 'ready' : 'error', at: nowIso(this.host.now()),
+      detail: `Routine "${run.routineName}" #${run.number} ${state}` })
+  }
+
+  /** Keeps one background command in view until it settles, so shutdown waits for it and a failure is not lost. */
+  private track(work: Promise<void>): void {
+    this.running.add(work)
+    const settled = work.catch(error => {
+      this.host.health.set({ state: 'error', at: nowIso(this.host.now()), detail: `A routine command failed: ${String(error).slice(0, 200)}` })
+    }).finally(() => { this.running.delete(work) })
+    void settled
+  }
+}
+
+/** Joins the lines of one report, leaving out the empty ones. */
+const reportText = (head: string, summary: string, tail: string): string => [head, summary, tail].filter(line => line.length > 0).join('\n\n')
+
+/** The address a routine's result goes to: the report conversation, on the Source that received the message. */
+function reportChannel(source: string, conversation: string): ChannelRef {
+  return { source, thread: `${source}:${conversation}`, address: { [conversationKeys(source).address]: conversation } }
+}
+
+/**
+ * The rows the overview lists for the newest runs.
+ * @param run The recorded run.
+ * @param now The current time, in milliseconds, at which a lapsed wait reads as expired.
+ * @returns The row, with the status that holds now.
+ */
+export function runRow(run: RoutineRun, now: number): RoutineRunRow {
+  const lapsed = run.status === 'pending' && !!run.expiresAt && run.expiresAt <= nowIso(now)
+  return { id: run.id, routine: run.routine, routineName: run.routineName, number: run.number, message: run.message,
+    group: run.group, report: run.report, status: lapsed ? 'expired' : run.status, startedAt: run.startedAt,
+    ...run.endedAt === undefined ? {} : { endedAt: run.endedAt }, ...run.outcome ? { exitCode: run.outcome.exitCode } : {},
+    summary: run.outcome?.summary ?? '', ...run.expiresAt === undefined ? {} : { expiresAt: run.expiresAt },
+    ...run.confirmed ? { confirm: { at: run.confirmed.at, by: run.confirmed.by,
+      ...run.confirmed.outcome ? { ok: run.confirmed.outcome.ok } : {} } } : {} }
+}
+
+/**
+ * The one gate a Source's Trigger passes before the Engine sees it: a rule that matches takes the message, and every other
+ * message reaches `receive` unchanged.
+ * @param routines The rules of this installation.
+ * @param receive What the Engine does with a message no rule took.
+ * @returns The gate a Source's `receive` runs.
+ */
+export function routineGate(routines: Pick<Routines, 'handle'>, receive: (trigger: Trigger) => ReceiveResult):
+  (trigger: Trigger) => ReceiveResult {
+  return trigger => routines.handle(trigger) ? 'stored' : receive(trigger)
+}
