@@ -220,6 +220,7 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 | `POST setup/check` | Runs setup again by restarting dsh-superagent: `restarting: true`. Refused when setup has nothing to fix |
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |
 | `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
+| `GET routines/runs` | The newest 20 routine runs, newest first: `id`, `routine` (the rule's name), `state` (`running`, `succeeded`, `failed`, `pending`, `confirmed` or `expired`), `startedAt`, `summary`, and `error` when there is one — the run's own reason, or the confirmation command's when that is the step that failed. A wait past its deadline reads `expired` here exactly as `GET state` reads it |
 | `POST tickets/<id>/retry`, `POST tickets/<id>/stop` | Retries or stops a Ticket, as the panel does |
 
 Health entries are grouped by responsibility:
@@ -231,6 +232,7 @@ Health entries are grouped by responsibility:
 | `evals` | Unavailable Evals from the last hour with no later judgement or dismissal |
 | `assessment`, `launch`, `delivery`, `relay`, `notice`, `reply` | Stored work described in [003 Execution](003-execution.md); delivery counts waiting work, while reply covers Channel messages |
 | `worker` | Executor Session event handling; appears after its first failure |
+| `routines` | Routine runs: a failed run, a confirmation that failed, a wait that expired, and the runs a restart converged into failures |
 | `github`, `feishu`, `history` | Source polling, events and history recovery |
 | `sync:<source id>` | Allowed-list synchronization |
 
@@ -246,7 +248,9 @@ The blocks:
 - `source:github`, `source:feishu`: `{"enabled": true, "config": {…}}`. GitHub's config has `repository` and `cli`, and the switches `observeIssues`, `observePulls`, `observeComments` and `observeCi`, off by default, which receive every new Issue, new pull request and comment in the repository and the default branch's CI; Feishu's has `cli`, `chats` as `[{"chatId": "oc_…", "name": "…", "listen": "mentions"}]` (or `"all"`), `directMessages`, and `otherChats` as `"none"` or `"mentions"`.
 - `policy`: `{"rules": […], "sources": {"github": {"allowed": [{"id": "<login>"}], "bots": [{"id": "dependabot[bot]"}]}, "feishu": {"allowed": [{"id": "ou_…", "name": "…"}], "syncChat": "oc_…", "admission": {"oc_…": {"unlistedAddressed": "explicit"}}}}}`. `bots` lists the bots whose messages may become inferred candidates. An `admission` row is keyed by chat id, `other` or `direct` for Feishu, and by `issues`, `pulls`, `comments` or `ci` for GitHub; an unset cell takes its default (see [002 Authorization](002-authorization.md)).
 - `eval`: `mode`, `timeoutSeconds` and `model`.
-- `executor`: `model`, `maxWorkers`, `directory`, `prepare` and `blockedCommands`. `directory` no longer places a Ticket: Ticket directories live under `<stateDir>/worktrees`. The processing pause is a setting of its own, `paused`, which `POST executor/pause` sets.
+- `executor`: `model`, `maxWorkers`, `directory`, `prepare`, `blockedCommands` and `routines`. `directory` no longer places a Ticket: Ticket directories live under `<stateDir>/worktrees`. The processing pause is a setting of its own, `paused`, which `POST executor/pause` sets.
+
+  `routines` is a list of automation rules, each `{"id", "name", "enabled", "when": {"group", "sender", "matches"}, "run": {"command", "stdin", "timeoutSeconds"}, "report": {"to"}, "confirm": {"keyword", "command", "ttlHours"}, "confirmers"}`. A person's message in `when.group` that `when.matches` accepts runs `run.command` and reports into `report.to`; `run.stdin` is `message` or `none`; `timeoutSeconds` is 5–900; `confirm.ttlHours` is 1–720; `when.sender` and `confirmers` are platform IDs and are never matched by display name; `when.matches` is at most 200 characters, may not repeat an already repeated group, may not wrap an alternation in a quantifier, and may hold at most three unbounded quantifiers outside its groups; `confirmers` lists IDs allowed to confirm beside the run's initiator, and the panel does not offer it. Commands run with the orchestrator's own user and a minimal environment: `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR`, `USER` and `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` in either case. A confirmation is accepted only from the run's initiator or a listed `confirmers` ID; anyone else is answered without changing the run. A match slower than 100ms disables its rule for the rest of the process, and a restart converges the runs it left running or mid-confirmation.
 
 Changing a repository or CLI runs the corresponding setup check first. A failed check returns 400 with details in `setup`. A successful account change, or any save while setup is pending, returns `restarting: true`. The API is temporarily unavailable while the application restarts.
 

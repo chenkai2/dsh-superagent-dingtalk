@@ -4,6 +4,28 @@ Authorization determines who may start work and what that work may include. This
 
 The host enforces allowed lists, rules and Mandates. Messages, comments and quoted documents are inputs to a decision; they cannot change those permissions.
 
+## The gate a message passes first
+
+A Source hands every message to `Runtime.receive`, and one check runs there before the Policy judges anything: the automation rules of `executor.routines`. A rule whose conversation, sender and pattern match takes the message, runs its command, reports the result into the conversation the rule names, and records the run under the rule's own number. That message never reaches the Engine, so it starts no Eval, no Ticket and no Assignment, and no rule can be granted or withheld authority by the Policy.
+
+The rule matches on the conversation and the message body, never on whether the message addresses the bot: a report posted in a group without mentioning the agent is exactly what these rules are for. Only a person's message is matched — a bot's message, or the agent's own report read back from the group, is left to the Policy's bot rules, so a rule can never answer itself.
+
+Everything the check does not take continues unchanged to the two paths below, which is why a rule must be narrow enough to mean what it says: a message that both asks for work and fits a rule belongs to the rule.
+
+A rule that states `confirm` runs its first command, reports what it printed, and then waits: a run stays `pending` for `ttlHours` (24 by default), and only a person's message in the report conversation that quotes the run's number — `确认 #3`, or `确认 <rule name> #3` — runs the second command. The bare word is accepted only while exactly one run waits. A number is unique within its rule and is never reused, so a confirmation can never reach a different run; past its deadline the run is `expired` and every later confirmation of it is refused without running anything.
+
+Only the person who started a run confirms it. The run records the IDs its message's sender is known by, and a confirmation from anyone else changes nothing: no command runs, the run keeps waiting, the group is told who may confirm it, and the attempt is logged. A rule may list `confirmers`, further IDs allowed beside the initiator, which the panel does not offer because the default is the initiator alone. A rule's `when.sender` names one of those platform IDs, never a display name: a person can change a nickname, and a rule matching one would answer whoever takes it next. `when.matches` is a regular expression of at most 200 characters. No quantifier may wrap a group that holds a quantifier or an alternation — `(a+)+` and `(a|a)+` are refused — and one expression may hold at most three unbounded quantifiers outside its groups, so `a*a*a*a*b` is refused while `\d{2,4}-\d{2,4}` and `^\s*\w+\s*$` stay acceptable; a bounded range does not count. These are refused because the pattern runs on the message path, where one expression that backtracks would block every Source and every turn instead of failing one match.
+
+A rule's command runs in a minimal environment: `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR`, `USER` and the `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` variables in either case, and none of the orchestrator's other settings, so a report cannot carry a credential by echoing one into the group. A command that needs a credential reads it from a file, such as `~/.nevis/token`.
+
+A command's timeout and the orchestrator's shutdown signal its whole process group, so a pipeline's children stop with the shell. A platform without process groups gets the shell alone: `process.kill(-pid)` is POSIX, and the fallback signals only the shell, which leaves that command's children running.
+
+The pattern checks decide what may be saved, not what a saved pattern does: a match that takes longer than 100ms is still possible, so every match is timed, and a rule whose match exceeds that is disabled — its message is treated as no match, and the health entry names the rule and the time. The threshold is a constant, `SLOW_MATCH_MS` in `src/app/routines.ts`. The disabling belongs to the expression that was slow: saving a different expression for the same rule re-enables it, without restarting the process.
+
+A refusal is answered once per person per run per minute: later attempts by the same person are only logged, so no member of the group can flood it by repeating a confirmation. The run itself is untouched by any of those attempts.
+
+The check on a confirmation's initiator is fail-closed. A run recorded before this rule existed carries no initiator, so nobody can confirm it: it stays `pending` until it expires, and the group's answer says only the initiator may confirm it. Send the request again as a new message to get a run that names you.
+
 ## Two paths for a Trigger
 
 ### Eval: deciding whether to start work

@@ -2,10 +2,11 @@
 import { useEffect, useState } from 'react'
 import type { FieldSpec } from '../sources/kind.ts'
 import { usePoll, type DroppedReply, type SourceStatusRow, type SourceView } from './api.ts'
-import { DisclosureRow, Dot, Icon, InfoTip, Switch, Tag } from './controls.tsx'
+import { DisclosureRow, Dot, Icon, InfoTip, SegmentedControl, Switch, Tag } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData } from './provider.tsx'
+import { RoutineSettings } from './routines.tsx'
 import { setupPage, settingsRoute, type Route } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, healthText, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
@@ -59,11 +60,32 @@ export function SourceCard({ source }: { source: SourceView }) {
   </form>
 }
 
+/** The DingTalk Source card: its connection form, and the automation rules that run on its groups. */
+function DingtalkSourceCard({ source }: { source: SourceView }) {
+  const { t, call } = usePanel()
+  const { reload } = useSettings()
+  const [pane, setPane] = useState<'connection' | 'automation'>('connection')
+  const refreshGroups = async () => {
+    const { added } = await call('POST sources/:id/labels', { id: source.id })
+    await reload()
+    return added
+  }
+  return <div className="dt-source-tabs">
+    <SegmentedControl label={localized(t, source.title)} value={pane} onChange={setPane}
+      options={[{ value: 'connection', label: t('automationTab.connection') },
+        { value: 'automation', label: t('automationTab.routines') }]} />
+    {pane === 'connection' ? <SourceCard source={source} />
+      : <RoutineSettings groups={source.labels} refreshGroups={refreshGroups} />}
+  </div>
+}
+
 export function SourceSettings({ focus }: { focus?: string }) {
   const { sources } = useSettings().settings
   useEffect(() => { if (focus) document.getElementById(`dt-source-${focus}`)?.scrollIntoView?.({ block: 'start' }) }, [focus])
   return <div className="dt-form">
-    {sources.map(source => <SourceCard key={source.id} source={source} />)}
+    {sources.map(source => source.id === 'dingtalk'
+      ? <DingtalkSourceCard key={source.id} source={source} />
+      : <SourceCard key={source.id} source={source} />)}
     <ConfigHistory blocks={['source:']} />
   </div>
 }

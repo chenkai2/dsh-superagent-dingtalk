@@ -1,4 +1,5 @@
-node_modules/
+# a local symlink to the checkout's install; the pattern has no trailing slash so the link itself is ignored
+node_modules
 lib/
 .artifacts/
 *.log

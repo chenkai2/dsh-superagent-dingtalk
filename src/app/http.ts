@@ -38,6 +38,7 @@ import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { loggerOf, webServerOf } from './host-api.ts'
+import { routineRunViews } from './routines-view.ts'
 
 export interface HttpHost {
   readonly store: Store
@@ -256,6 +257,7 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
       const request = SaveRequest.parse(await body())
       return runtime.settings.save(block, request.value, request.revision, 'panel')
     },
+    'GET routines/runs': () => routineRunViews(store.routines.recent(20), Date.now()),
     'GET policy/history': () => policyHistory(store, runtime.sources, policyVersion(store.settings())),
     'POST policy-sync/:id': async ({ params }) => ({ policy: await runtime.settings.sync(params.id) }),
     'POST setup/check': () => { runtime.checkSetup(); return { restarting: true } },
