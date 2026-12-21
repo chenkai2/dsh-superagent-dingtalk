@@ -2,3 +2,6 @@ node_modules/
 lib/
 .artifacts/
 *.log
+
+# a local link used to reuse the checkout's install
+node_modules
