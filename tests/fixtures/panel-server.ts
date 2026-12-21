@@ -12,6 +12,7 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   ThreadRow, TicketPageView,
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
+import type { Routine, RoutineRun } from '../../src/client/routines.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema, unaddedDefaultRules } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
@@ -111,6 +112,12 @@ export interface PanelServer {
   browse: (path: string | undefined) => ApiResponse<'GET browse'>
   /** The candidates the fake host answers for a Policy list's ID column, and whether its directory could be searched. */
   people: ApiResponse<'GET people'>
+  /** The automation rules the fake host keeps under `executor.routines[]`. */
+  routines: Routine[]
+  /** The run records the automation page reads by literal path. */
+  routineRuns: RoutineRun[]
+  /** Sources beyond the ones the fixture's kinds provide, such as the DingTalk Source the automation page belongs to. */
+  extraSources?: SourceView[] | undefined
   /** Count of responses not yet consumed by the client. */
   pending: number
   form?: ConfigForm<Record<string, unknown>> | undefined
@@ -135,7 +142,7 @@ function healthOf(name: string): Health {
 }
 const problemOf_ = (id: string) => [server.setup.problem, server.setup.feishuProblem].find(item => item?.place === id) ?? undefined
 function sourceSettings(): SourceView[] {
-  return KINDS.map(kind => {
+  return [...KINDS.map(kind => {
     const config = kind.schema.parse(server.settings.sources[kind.kind]?.config ?? {})
     const problem = problemOf_(kind.kind)
     const { admission: _admission, ...part } = server.settings.policy.sources[kind.kind] ?? { allowed: [], admission: {} }
@@ -150,7 +157,7 @@ function sourceSettings(): SourceView[] {
       labels: kind.kind === 'feishu' ? { oc_team: '团队群', oc_other: '另一个群', ...server.joined } : {}, botLabels: {},
       ...problem ? { problem } : {},
       ...policy ? { policy } : {} }
-  })
+  }), ...server.extraSources ?? []]
 }
 function sourceStatuses(): SourceStatusRow[] {
   return KINDS.map(kind => {
@@ -173,13 +180,14 @@ const stateView = (): StateView => ({
   // The panel does not read health; the service script does.
   health: {},
 })
+const executorValue = () => ({ ...server.settings.executor, routines: server.routines })
 const settingsView = (): ApiResponse<'GET settings'> => ({
   policyVersion: 'abcdef1234567890',
   // The host's own answer: the built-in rules this saved Policy lacks, which the panel offers to add.
   policyDefaults: unaddedDefaultRules(server.settings),
   blocks: { policy: { value: server.settings.policy, revision: server.revisions.policy ?? 0 },
     eval: { value: server.settings.eval, revision: server.revisions.eval ?? 0 },
-    executor: { value: server.settings.executor, revision: server.revisions.executor ?? 0 } },
+    executor: { value: executorValue(), revision: server.revisions.executor ?? 0 } },
   sources: sourceSettings(),
   environment: { root: '/srv/dsh-superagent/work', variables: [
     { owner: 'executor', enabled: true, variables: [{ key: 'DSH_SUPERAGENT_DIR', description: { zh: '工单的执行目录',
@@ -260,6 +268,7 @@ function initial(): PanelServer {
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
+    routines: [], routineRuns: [],
     people: { items: [] },
     browse: browseAnswer,
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
@@ -386,7 +395,11 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     if (body.revision !== (server.revisions[block] ?? 0)) return refuse(409, 'Settings changed. Reload before saving.')
     let restarting = false
     if (block === 'policy') server.settings = { ...server.settings, policy: PolicyConfigSchema.parse(body.value) }
-    else if (block === 'executor') server.settings = { ...server.settings, executor: ExecutorConfigSchema.parse(body.value) }
+    else if (block === 'executor') {
+      const { routines = [], ...executor } = body.value as Settings['executor'] & { routines?: Routine[] }
+      server.settings = { ...server.settings, executor: ExecutorConfigSchema.parse(executor) }
+      server.routines = routines
+    }
     else if (block === 'eval') server.settings = { ...server.settings, eval: EvalConfigSchema.parse(body.value) }
     else if (source) {
       const { enabled, config: value } = SourceSave.parse(body.value)
@@ -476,6 +489,8 @@ export function usePanelServer(cleanup: () => void) {
       const method = init?.method ?? 'GET'
       const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined
       server.requests.push({ path: decodeURIComponent(`${path}${address.search}`), method, ...body === undefined ? {} : { body } })
+      // The automation page reads its run records by literal path; the host's typed route table does not list them yet.
+      if (method === 'GET' && path === 'routines/runs') return new Reply(server.routineRuns, 200)
       const route = match(method, path.split('/'))
       if (!route) return new Reply({ error: 'Unknown operation' }, 404)
       const answer = await run(route.key, route.params, address.searchParams, body)

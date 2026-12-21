@@ -176,7 +176,7 @@ function RoutineRuns() {
     {error && <p className="dt-error" role="alert">{t(missing ? 'automationRunsMissing' : 'automationRunsUnavailable',
       { detail: error.message })}</p>}
     {data && runs.length === 0 && <Hint>{t('automationRunsEmpty')}</Hint>}
-    {runs.length > 0 && <table className="dt-table">
+    {runs.length > 0 && <table className="dt-table dt-routine-runs">
       <thead><tr><th>{t('automationRunId')}</th><th>{t('automationRunRoutine')}</th><th>{t('automationRunState')}</th>
         <th>{t('automationRunStarted')}</th><th>{t('automationRunSummary')}</th></tr></thead>
       <tbody>{runs.map(run => <Fragment key={run.id}>

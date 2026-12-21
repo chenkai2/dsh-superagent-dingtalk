@@ -47,6 +47,16 @@ Four states are kept apart rather than shown as zero. A host before its first sc
   An upgrade that changes an overridden default marks it **Default updated** (默认内容已更新). The panel compares the old and new defaults above the team's text. If the old default was not recorded, it compares the team's text with the new default instead. Choose **Keep my text** or **Use the new default**. Overrides for removed parts are listed below the tab bar and dropped on the next save.
 - **Deployment:** startup problems with **Check again**, the state directory and machine limits. Saved limits apply without restart. The DeepSeek Harness Plugin Manager exposes the same page.
 
+### DingTalk automation
+
+The DingTalk card in Sources has two sub-pages: **Connection** is the Source's own form, and **Automation** is the rules that run a command when a message matches.
+
+A rule names the group it watches and, optionally, a sender and a regular expression for the message text; it holds the command to run, the standard input that command receives, its timeout, the group the result goes to, and an optional confirmation. Each rule is one foldable card: its head carries the name, the switch and the delete button, and its body carries the condition, the run, the report group and the confirmation. Both group fields offer the names the Source's group list recorded and still accept a typed conversation id; **Refresh groups** reads that list again. A regular expression no message can match is reported on the field itself, and the save is refused until it is fixed. A rule being added starts expanded and unnamed; a saved one starts folded. The rules are saved with the Executor block, which is the same save, draft and history mechanism as the other settings blocks.
+
+The page states three limits a person must read before writing a rule, because a rule runs code and reaches a chat: commands run as the user of this machine and can read and write that user's files and credentials; the run command should be read-only or a dry run, with writes in the confirmation command; and the confirmation command runs only after a person replies 「确认 #编号」 in the report group.
+
+The run records below the rules list the newest first: id, rule, state as a badge, start time and summary. A failed run opens its error in place. A host that does not serve the records says so instead of showing an empty history, because no runs and an endpoint that is absent are different facts.
+
 ## Search
 
 The header search finds Triggers by text, id, Feishu message id or a stored link, such as a GitHub comment URL. A Feishu link missing from the original message becomes searchable only after the host reads it during the current process lifetime.
