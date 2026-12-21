@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Routines, clampWords, confirmAttempt, routineEnvironment, routineGate, runRow, shell } from '../src/app/routines.ts'
+import { Routines, clampLines, confirmAttempt, routineEnvironment, routineGate, runRow, shell } from '../src/app/routines.ts'
 import { routineRunViews } from '../src/app/routines-view.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
@@ -405,18 +405,40 @@ it('feeds the message to a command that asks for it', async () => {
   expect(store.routines.recent()[0]!.outcome).toMatchObject({ ok: true, summary: '报备：明天 10 点开售' })
 }, 30_000)
 
-it('cuts a command output to the words one message carries', async () => {
-  expect(clampWords('a b c', 2)).toBe('a b…')
-  expect(clampWords('a b c', 9)).toBe('a b c')
+it('posts a command output inside a code fence, so its lines and rules stay literal', async () => {
+  const output = '====\n开售: 明天 10:00\n副本数: 6\n===='
+  const runner = routines([rule({ run: { command: `printf '%s' '${output}'`, stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  const text = messages[0]!.text
+  // The fence keeps `====` a literal line instead of letting Markdown turn the line above it into a heading.
+  expect(text).toContain('```\n====\n开售: 明天 10:00\n副本数: 6\n====\n```')
+  // One summary line outside the fence, and nothing else.
+  expect(text.startsWith('例行任务「报备」#1 执行成功（退出码 0）')).toBe(true)
+  expect(text.split('\n')[0]).toBe('例行任务「报备」#1 执行成功（退出码 0）')
+  expect(store.routines.recent()[0]!.outcome!.summary).toBe(output)
+})
+
+it('cuts a long output at a line boundary and marks what it dropped', async () => {
+  // A line that does not fit is not cut in the middle: nothing of it is kept.
+  expect(clampLines('a b c', 2)).toBe('…')
+  expect(clampLines('a b\nc d', 9)).toBe('a b\nc d')
+  // Blank lines go first, and the rest that did not fit is one ellipsis line.
+  expect(clampLines('a b\n\nc d', 3)).toBe('a b\n…')
   const long = Array.from({ length: 400 }, (_, index) => `第${index}行`).join('\n')
-  expect(wordCount(clampWords(long, 20))).toBeLessThanOrEqual(20)
+  const kept = clampLines(long, 20).split('\n')
+  expect(kept.at(-1)).toBe('…')
+  expect(kept.slice(0, -1).every(line => /^第\d+行$/.test(line))).toBe(true)
+  expect(wordCount(kept.slice(0, -1).join('\n'))).toBeLessThanOrEqual(20)
   const runner = routines([rule({ run: { command: `printf '%s' '${long}'`, stdin: 'none' } })])
   expect(runner.handle(trigger())).toBe(true)
   await runner.stop()
-  expect(wordCount(messages[0]!.text)).toBeLessThanOrEqual(IM_WORDS)
-  // The message carries the beginning of the output, not all of it.
-  expect(messages[0]!.text).toContain('第0行')
-  expect(messages[0]!.text).not.toContain('第399行')
+  const text = messages[0]!.text
+  expect(wordCount(text)).toBeLessThanOrEqual(IM_WORDS)
+  // Whole lines only: the last kept line ends as the command printed it, then the ellipsis line closes the fence.
+  expect(text).toMatch(/第\d+行\n…\n```$/)
+  expect(text).toContain('第0行')
+  expect(text).not.toContain('第399行')
 })
 
 it('numbers runs per rule, settling the number before the command ends', async () => {
@@ -505,9 +527,36 @@ it('lets an ID the rule lists confirm a run beside the person who started it', a
   const runner = routines([rule({ confirm: { command: 'printf merged' }, confirmers: ['staff-9'] })])
   runner.handle(trigger())
   await runner.stop()
-  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-9' } }))).toBe(true)
+  // The refusal names the allowlist too, so the group knows who else may confirm; IDs are what the rule stores.
+  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('只有发起人 王云鹤 或白名单成员 staff-9 可以确认 #1；这条仍在等待，请发起人或白名单成员回复「确认 #1」。')
+  expect(store.routines.recent()[0]!.status).toBe('pending')
+  expect(runner.handle(confirmation('确认 #1', 'm3', { actor: { source: 'dingtalk', id: 'staff-9' } }))).toBe(true)
   await runner.stop()
   expect(store.routines.recent()[0]).toMatchObject({ status: 'confirmed', confirmed: { by: 'staff-9' } })
+})
+
+it('reads the confirmation shapes a person writes, from no space to the bare word', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  for (const [index, template] of ['确认#N', '确认 #N', '确认  #N '].entries()) {
+    const number = index + 1
+    runner.handle(trigger({ id: `dingtalk:start-${index}`, meta: { conversationId: GROUP, messageId: `start-${index}` } }))
+    await runner.stop()
+    expect(runner.handle(confirmation(template.replace('N', String(number)), `m${index + 2}`))).toBe(true)
+    await runner.stop()
+    expect(store.routines.recent()[0]).toMatchObject({ number, status: 'confirmed' })
+  }
+  // The bare word still confirms the only run waiting.
+  runner.handle(trigger({ id: 'dingtalk:start-bare', meta: { conversationId: GROUP, messageId: 'start-bare' } }))
+  await runner.stop()
+  expect(runner.handle(confirmation('确认', 'm9'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('confirmed')
+  // A word that only starts with the keyword is not a confirmation, and is left to everything else.
+  expect(runner.handle(confirmation('确认一下', 'm10'))).toBe(false)
+  expect(store.routines.recent().filter(run => run.status === 'pending')).toEqual([])
+  await runner.stop()
 })
 
 it('accepts the bare word while one run waits, and asks for a number when several do', async () => {
