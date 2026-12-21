@@ -164,7 +164,6 @@ function RoutineCard({ routine, problem, groups, expanded, onToggle, onChange,
 }
 
 /** The recorded runs of every rule, newest first, each with its state badge and a failed run's error on demand. */
-/** The records are read by literal path, which the host's typed route table does not list yet. */
 function RoutineRuns() {
   const { t, endpoint } = usePanel()
   const { data, error } = usePoll(() => endpoint<RoutineRun[]>('routines/runs', 'GET'), [])
@@ -259,8 +258,8 @@ export function RoutineSettings({ groups, refreshGroups }: { groups: Record<stri
     {routines.length === 0 && <Hint>{t('automationEmpty')}</Hint>}
     <Fields disabled={draft.busy}>
       <div className="dt-form">{routines.map((routine, index) => <RoutineCard key={routine.id} routine={routine}
-        problem={problems[index]} groups={groups} expanded={open[routine.id] ?? !routine.name.trim()}
-        onToggle={() => setOpen(list => ({ ...list, [routine.id]: !(list[routine.id] ?? !routine.name.trim()) }))}
+        problem={problems[index]} groups={groups} expanded={open[routine.id] ?? false}
+        onToggle={() => setOpen(list => ({ ...list, [routine.id]: !(list[routine.id] ?? false) }))}
         onChange={next => edit(index, next)}
         onRemove={() => draft.edit({ ...draft.value, routines: routines.filter((_, at) => at !== index) })} />)}</div>
     </Fields>

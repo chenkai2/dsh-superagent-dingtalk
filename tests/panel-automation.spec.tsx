@@ -42,7 +42,7 @@ it('adds a routine, saves it into the Executor block, and shows the saved rule a
   await type(field<HTMLInputElement>(zh.automationConfirmTtl), '24')
   await click(zh.save)
   expect(server.requests.filter(request => request.method === 'PUT').map(request => request.path)).toEqual(['settings/executor'])
-  // The rule is stored inside the blocked Executor block, and the rest of that block is saved back unchanged.
+  // The rule is stored inside the Executor block, and the rest of that block is saved back unchanged.
   expect(server.settings.executor.maxWorkers).toBe(3)
   expect(server.routines).toEqual([{ id: expect.stringMatching(/^routine-/) as unknown as string, name: '查看磁盘', enabled: true,
     when: { group: 'cid/alerts', matches: '^磁盘' }, run: { command: 'df -h', stdin: 'none', timeoutSeconds: 30 },
