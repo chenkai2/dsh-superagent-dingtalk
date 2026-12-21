@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { ADMISSION_DEFAULTS, type Admission, type AdmissionCell, type AdmissionRow } from './admission.ts'
 import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type SourceScope, type Strength, type Thread, type Ticket,
   type Trigger, type ActorRef, type GateResult } from './core/index.ts'
-import { sameName } from './infra/text.ts'
+import { routinePatternProblem, sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
 
 export const RuleIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
@@ -100,24 +100,30 @@ export const EvalConfigSchema = z.object({
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
 /** Bounds of a routine's command timeout, in seconds. */
-export const ROUTINE_TIMEOUT_SECONDS = { min: 5, max: 900 } as const
+export const ROUTINE_TIMEOUT_SECONDS = LIMITS.routineTimeoutSeconds
 /** Bounds of how long a routine run waits for a person's confirmation, in hours. */
-export const ROUTINE_CONFIRM_HOURS = { min: 1, max: 720 } as const
+export const ROUTINE_CONFIRM_HOURS = LIMITS.routineConfirmHours
 /** The default number of hours a routine run waits for a person's confirmation. */
 export const ROUTINE_CONFIRM_HOURS_DEFAULT = 24
 /** The default word that confirms a routine run. */
 export const ROUTINE_CONFIRM_KEYWORD = '确认'
 /**
- * A regular expression a message is matched against, refused when it does not compile: a routine is matched on the message
- * path, so an unreadable expression would either run commands on no message or throw where nobody sees it.
+ * A regular expression a message is matched against, refused when it does not compile or would backtrack exponentially:
+ * a routine is matched on the message path, where a slow expression blocks every Source instead of failing one match.
  */
-const RoutinePatternSchema = z.string().trim().min(1).max(500)
-  .refine(value => { try { new RegExp(value); return true } catch { return false } }, 'The match must be a regular expression that compiles')
+const RoutinePatternSchema = z.string().trim().min(1)
+  .superRefine((value, ctx) => {
+    const problem = routinePatternProblem(value)
+    if (problem) ctx.addIssue({ code: 'custom', message: problem })
+  })
 /** Which messages a routine answers: the conversation, optionally one sender and one pattern within the message. */
 export const RoutineMatchSchema = z.object({
   /** `openConversationId` of the conversation, as the Source reports it. */
   group: z.string().trim().min(1).max(200),
-  /** One platform ID or the sender's display name; empty answers anyone in the conversation. */
+  /**
+   * One platform ID the message's sender is known by (`actor.id` or one of `meta.actorIds`, such as a staffId or an
+   * openDingTalkId); a display name is never matched, because a person can change it. Empty answers anyone.
+   */
   sender: z.string().trim().min(1).max(200).optional(),
   /** A regular expression the message text must match; empty answers every message the other fields already select. */
   matches: RoutinePatternSchema.optional(),
@@ -159,6 +165,11 @@ export const RoutineSchema = z.object({
   run: RoutineCommandSchema,
   report: RoutineReportSchema,
   confirm: RoutineConfirmSchema.optional(),
+  /**
+   * Platform IDs also allowed to confirm this rule's runs, beside the person who started one. The panel does not offer
+   * this field: the product's default is that only the initiator confirms, and an override is a configuration decision.
+   */
+  confirmers: z.array(z.string().trim().min(1).max(200)).optional(),
 }).strict()
 export type Routine = z.infer<typeof RoutineSchema>
 /** Executor settings: worker model, concurrency, the work root the project index scans (empty defaults to `<stateDir>/work`; it no longer places a Ticket), `prepare` command, blocked commands, and the routines this installation runs on matching messages. */

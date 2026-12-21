@@ -1,4 +1,7 @@
-/** One recorded routine run as the panel reads it. The panel renders an unrecognized state as its own code. */
+/** One recorded routine run as `GET routines/runs` reports it to the panel. */
+import { runRow, type RoutineRun } from './routines.ts'
+
+/** A run as the panel reads it; a state the panel has no words for reads as its own code. */
 export interface RoutineRunView {
   id: string
   routine: string
@@ -11,11 +14,15 @@ export interface RoutineRunView {
 /**
  * Project stored runs for `GET routines/runs`.
  * @param runs - rows from `store.routines.recent`, newest first.
- * @returns the panel's view, renaming `status` to `state` and folding the failure text into `error`.
+ * @param now - the current time in milliseconds, at which a lapsed wait reads as expired, as the overview reads it.
+ * @returns the panel's view of the same rows the overview lists: `status` becomes `state`, and the failure text —
+ * the run's own, or the confirmation command's when that is what failed — becomes `error`.
  */
-export function routineRunViews(runs: readonly { id: string; routineName: string; routine: string; status: string
-  startedAt: string; outcome?: { summary?: string; error?: string } }[]): RoutineRunView[] {
-  return runs.map(run => ({ id: run.id, routine: run.routineName || run.routine, state: run.status, startedAt: run.startedAt,
-    ...run.outcome?.summary ? { summary: run.outcome.summary } : {},
-    ...run.outcome?.error ? { error: run.outcome.error } : {} }))
+export function routineRunViews(runs: readonly RoutineRun[], now: number): RoutineRunView[] {
+  return runs.map(run => {
+    const row = runRow(run, now)
+    return { id: row.id, routine: row.routineName || row.routine, state: row.status, startedAt: row.startedAt,
+      ...row.summary ? { summary: row.summary } : {},
+      ...row.error ? { error: row.error } : {} }
+  })
 }

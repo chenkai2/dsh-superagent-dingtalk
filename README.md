@@ -113,6 +113,12 @@ dsh plugin --profile superagent add @chenkai114/dsh-superagent-dingtalk
 
 机器人被永久拒绝时，`replyFallback` 的补发也发到同一个「回复到」的群，正文不变。配置项见 [docs/006-deployment.md](docs/006-deployment.md#dingtalk) 的 DingTalk 小节，回复目的地与接收范围的区别见 [docs/002-authorization.md](docs/002-authorization.md#reply-destination)。
 
+### 自动化规则（`executor.routines`）
+
+在 DSH 设置 → 来源 → 钉钉 → **自动化**里可以配规则：群里一条消息满足「群 + 发送者 + 正则」时直接跑一条命令，把结果发回你指定的群，**不建工单**。可选的确认命令只有**发起这条运行的那个人**在回报群里回「确认 #编号」后才执行；别人回会被拒并记成 `refused`。
+
+命令以本机用户身份执行（不是 Executor 沙箱），但拿到的是**最小环境**：只有 `PATH`、`HOME`、`LANG`、`TZ`，本进程的其它环境变量一律不传——否则一条 `echo $TOKEN` 就会把凭据发进群里。**命令需要凭据时自己去读文件**，例如 `~/.nevis/token`，或先 `source ~/.profile` 再用里面的变量。
+
 ## Setup
 
 Setup has many steps, so an agent does it with you. Ask your coding agent:

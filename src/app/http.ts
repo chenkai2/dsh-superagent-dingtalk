@@ -257,7 +257,7 @@ function routes(runtime: HttpHost, projects: ProjectIndex | undefined): Routes {
       const request = SaveRequest.parse(await body())
       return runtime.settings.save(block, request.value, request.revision, 'panel')
     },
-    'GET routines/runs': () => routineRunViews(store.routines.recent(20)),
+    'GET routines/runs': () => routineRunViews(store.routines.recent(20), Date.now()),
     'GET policy/history': () => policyHistory(store, runtime.sources, policyVersion(store.settings())),
     'POST policy-sync/:id': async ({ params }) => ({ policy: await runtime.settings.sync(params.id) }),
     'POST setup/check': () => { runtime.checkSetup(); return { restarting: true } },

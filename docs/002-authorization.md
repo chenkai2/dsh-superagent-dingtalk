@@ -14,6 +14,10 @@ Everything the check does not take continues unchanged to the two paths below, w
 
 A rule that states `confirm` runs its first command, reports what it printed, and then waits: a run stays `pending` for `ttlHours` (24 by default), and only a person's message in the report conversation that quotes the run's number — `确认 #3`, or `确认 <rule name> #3` — runs the second command. The bare word is accepted only while exactly one run waits. A number is unique within its rule and is never reused, so a confirmation can never reach a different run; past its deadline the run is `expired` and every later confirmation of it is refused without running anything.
 
+Only the person who started a run confirms it. The run records the IDs its message's sender is known by, and a confirmation from anyone else runs nothing: the run is recorded as `refused` and the group is told who may confirm it. A rule may list `confirmers`, further IDs allowed beside the initiator, which the panel does not offer because the default is the initiator alone. A rule's `when.sender` names one of those platform IDs, never a display name: a person can change a nickname, and a rule matching one would answer whoever takes it next. `when.matches` is a regular expression of at most 200 characters with no repeated group inside another repetition — `(a+)+` and its like are refused — because it runs on the message path, where one expression that backtracks would block every Source and every turn instead of failing one match.
+
+A rule's command runs in a minimal environment: `PATH`, `HOME`, `LANG` and `TZ`, and none of the orchestrator's other settings, so a report cannot carry a credential by echoing one into the group. A command that needs a credential reads it from a file, such as `~/.nevis/token`.
+
 ## Two paths for a Trigger
 
 ### Eval: deciding whether to start work

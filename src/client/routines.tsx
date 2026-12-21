@@ -5,8 +5,10 @@ import { Button, Icon, Input, Switch, Tag, type TagTone } from './controls.tsx'
 import { SaveBar, useDraft } from './draft.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { Field, Fields, numberOf, useSettings } from './settings-kit.tsx'
-import { errorText, type T } from './text.ts'
+import type { T } from './text.ts'
 import { Hint, Section, When } from './widgets.tsx'
+import { routinePatternProblem } from '../infra/text.ts'
+import { LIMITS } from '../limits.ts'
 
 /**
  * One automation rule, as the Executor settings keep it under `executor.routines[]`.
@@ -43,17 +45,20 @@ function newRoutine(): Routine {
  */
 export function matchesProblem(pattern: string | undefined): string | undefined {
   if (!pattern?.trim()) return undefined
-  try { new RegExp(pattern); return undefined } catch (failure) { return errorText(failure) }
+  return routinePatternProblem(pattern)
 }
 const RUN_TONES: Readonly<Record<string, TagTone>> = { running: 'info', succeeded: 'success', failed: 'danger',
-  skipped: 'neutral' }
+  pending: 'warning', confirmed: 'success', expired: 'neutral', refused: 'danger' }
 /** Word a run's state, leaving a state a newer host records as the code it is. */
 function runLabel(t: T, state: string): string {
   switch (state) {
     case 'running': return t('automationRun.running')
     case 'succeeded': return t('automationRun.succeeded')
     case 'failed': return t('automationRun.failed')
-    case 'skipped': return t('automationRun.skipped')
+    case 'pending': return t('automationRun.pending')
+    case 'confirmed': return t('automationRun.confirmed')
+    case 'expired': return t('automationRun.expired')
+    case 'refused': return t('automationRun.refused')
     default: return state
   }
 }
@@ -107,7 +112,8 @@ function RoutineCard({ routine, problem, groups, expanded, onToggle, onChange,
           <Input list={list} className="dt-mono" value={routine.when.group} spellCheck={false}
             onChange={event => editWhen({ group: event.target.value })} />
         </Field>
-        <Field label={t('automationSender')} hint={t('automationSenderHint')}>
+        {/* Stated under the field, not hidden in a tooltip: a display name here silently matches nobody. */}
+        <Field label={t('automationSender')} note={t('automationSenderHint')}>
           <Input className="dt-mono" value={routine.when.sender ?? ''} spellCheck={false}
             onChange={event => editWhen({ sender: event.target.value || undefined })} />
         </Field>
@@ -132,7 +138,8 @@ function RoutineCard({ routine, problem, groups, expanded, onToggle, onChange,
           </select>
         </Field>
         <Field label={t('automationTimeout')} hint={t('automationTimeoutHint')}>
-          <Input type="number" min={1} value={routine.run.timeoutSeconds === undefined ? ''
+          <Input type="number" min={LIMITS.routineTimeoutSeconds.min} max={LIMITS.routineTimeoutSeconds.max}
+            value={routine.run.timeoutSeconds === undefined ? ''
             : String(routine.run.timeoutSeconds)}
             onChange={event => editRun({ timeoutSeconds: numberOf(event.target.value) ?? undefined })} />
         </Field>
@@ -152,7 +159,8 @@ function RoutineCard({ routine, problem, groups, expanded, onToggle, onChange,
             onChange={event => editConfirm({ command: event.target.value })} />
         </Field>
         <Field label={t('automationConfirmTtl')} hint={t('automationConfirmTtlHint')}>
-          <Input type="number" min={1} value={routine.confirm?.ttlHours === undefined ? ''
+          <Input type="number" min={LIMITS.routineConfirmHours.min} max={LIMITS.routineConfirmHours.max}
+            value={routine.confirm?.ttlHours === undefined ? ''
             : String(routine.confirm.ttlHours)}
             onChange={event => editConfirm({ ttlHours: numberOf(event.target.value) ?? undefined })} />
         </Field>
@@ -218,6 +226,8 @@ export function RoutineSettings({ groups, refreshGroups }: { groups: Record<stri
   const routines = draft.value.routines ?? []
   const problems = routines.map(routine => matchesProblem(routine.when.matches))
   const invalid = problems.some(problem => problem !== undefined)
+  // The three fields a run cannot do without: a name to report, a group to match, and a group to report into.
+  const incomplete = routines.some(routine => !routine.name.trim() || !routine.when.group.trim() || !routine.report.to.trim())
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const refresh = useAction(async () => {
     const added = await refreshGroups()
@@ -230,9 +240,10 @@ export function RoutineSettings({ groups, refreshGroups }: { groups: Record<stri
     setOpen(list => ({ ...list, [routine.id]: true }))
     draft.edit({ ...draft.value, routines: [...routines, routine] })
   }
-  // A save that would store an expression no message can match is refused here, where the card already says why.
+  // A save that would store an expression no message can match, or a rule missing the fields a run needs, is refused here.
   const submit = (event: FormEvent) => {
     if (invalid) { event.preventDefault(); notify(t('automationSaveBlocked')); return }
+    if (incomplete) { event.preventDefault(); notify(t('automationIncomplete')); return }
     void draft.submit(event)
   }
   return <form className="dt-form" onSubmit={submit}>

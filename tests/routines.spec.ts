@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Routines, clampWords, confirmAttempt, routineGate, runRow } from '../src/app/routines.ts'
+import { Routines, clampWords, confirmAttempt, routineEnvironment, routineGate, runRow, shell } from '../src/app/routines.ts'
 import { routineRunViews } from '../src/app/routines-view.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
@@ -49,10 +49,10 @@ const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({ id: 'dingtalk:
   at: '2026-03-01T00:00:00.000Z', text: '报备：明天 10 点开售',
   channel: { source: 'dingtalk', thread: `dingtalk:${GROUP}`, address: { conversationId: GROUP } },
   meta: { conversationId: GROUP, messageId: 'm1', senderName: '王云鹤', actorIds: ['staff-1'] }, ...overrides })
-/** A message written in the group the reports go to. */
-const confirmation = (text: string, id = 'm2'): Trigger => trigger({ id: `dingtalk:${id}`, text,
+/** A message written in the group the reports go to, from the person who started the run unless `overrides` says otherwise. */
+const confirmation = (text: string, id = 'm2', overrides: Partial<Trigger> = {}): Trigger => trigger({ id: `dingtalk:${id}`, text,
   channel: { source: 'dingtalk', thread: `dingtalk:${REPORT}`, address: { conversationId: REPORT } },
-  meta: { conversationId: REPORT, messageId: id, senderName: '王云鹤' } })
+  meta: { conversationId: REPORT, messageId: id, senderName: '王云鹤' }, ...overrides })
 
 it('runs the command of a matching message and reports what it printed', async () => {
   const runner = routines([rule({ run: { command: 'printf "部署完成"', stdin: 'none' } })])
@@ -92,8 +92,25 @@ it('answers only a person, in the configured conversation, from the configured s
   expect(store.routines.recent()).toHaveLength(1)
 })
 
+it('matches a sender by platform ID only, never by the name the platform shows', async () => {
+  let current = [rule({ when: { group: GROUP, sender: '王云鹤', matches: '^报备' } })]
+  const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
+    rules: () => current, now: () => clock, lifetime: abort.signal })
+  // The message's `meta.senderName` is 王云鹤; a display name in the rule must not match it, because a person can change it.
+  expect(runner.handle(trigger())).toBe(false)
+  expect(runner.handle(trigger({ actor: { source: 'dingtalk', id: 'staff-7' },
+    meta: { conversationId: GROUP, messageId: 'm7', senderName: '王云鹤' } }))).toBe(false)
+  // The ID the Source records does match, and so does any other ID it lists for the same sender.
+  current = [rule({ when: { group: GROUP, sender: 'staff-1', matches: '^报备' } })]
+  expect(runner.handle(trigger())).toBe(true)
+  current = [rule({ when: { group: GROUP, sender: 'ding-open-1', matches: '^报备' } })]
+  expect(runner.handle(trigger({ id: 'dingtalk:m8',
+    meta: { conversationId: GROUP, messageId: 'm8', actorIds: ['staff-1', 'ding-open-1'] } }))).toBe(true)
+  await runner.stop()
+})
+
 it('refuses a rule whose pattern does not compile, its command empty, or its timeout out of range', () => {
-  expect(() => rule({ when: { group: GROUP, matches: '(' } })).toThrow(/regular expression that compiles/)
+  expect(() => rule({ when: { group: GROUP, matches: '(' } })).toThrow(/Invalid regular expression/)
   expect(() => rule({ run: { command: '  ' } })).toThrow()
   expect(() => rule({ run: { command: 'true', timeoutSeconds: 2 } })).toThrow()
   expect(() => rule({ run: { command: 'true', timeoutSeconds: 901 } })).toThrow()
@@ -101,8 +118,24 @@ it('refuses a rule whose pattern does not compile, its command empty, or its tim
   // The same refusals hold when the settings are saved, which is the only way a rule reaches this installation.
   const executor = SettingsSchema.parse({}).executor
   expect(() => SettingsSchema.parse({ executor: { ...executor, routines: [{ ...rule(), when: { group: GROUP, matches: '[' } }] } }))
-    .toThrow(/regular expression that compiles/)
+    .toThrow(/Invalid regular expression/)
   expect(() => SettingsSchema.parse({ executor: { ...executor, routines: [rule(), rule()] } })).toThrow('Duplicate routine IDs')
+})
+
+it('refuses a pattern that could backtrack exponentially, keeps an ordinary one, and bounds its length', () => {
+  // A rule is matched on the message path, so one catastrophic expression would block every Source and every turn.
+  for (const pattern of ['(a+)+$', '(a*)*', '(?:x+)+', '((ab)+)+']) {
+    expect(() => rule({ when: { group: GROUP, matches: pattern } })).toThrow(/backtrack exponentially/)
+  }
+  // An optional group, a character class holding quantifier characters and an escaped quantifier stay ordinary expressions.
+  for (const pattern of ['^报备', '(a+)?$', '[+*?]+', '\\(a\\+\\)\\+', '^(报备|预警)']) {
+    expect(() => rule({ when: { group: GROUP, matches: pattern } })).not.toThrow()
+  }
+  expect(() => rule({ when: { group: GROUP, matches: `^${'a'.repeat(201)}` } })).toThrow(/at most 200 characters/)
+  // A person saving the settings meets the same refusal, worded the same way.
+  const executor = SettingsSchema.parse({}).executor
+  expect(() => SettingsSchema.parse({ executor: { ...executor, routines: [{ ...rule(), when: { group: GROUP, matches: '(a+)+$' } }] } }))
+    .toThrow(/backtrack exponentially/)
 })
 
 it('answers one message once: a reread after a restart runs nothing again', async () => {
@@ -116,6 +149,37 @@ it('answers one message once: a reread after a restart runs nothing again', asyn
   expect(readFileSync(file, 'utf8')).toBe('x')
   expect(store.routines.recent()).toHaveLength(1)
   expect(messages).toHaveLength(1)
+})
+
+it('runs a message once even when it arrives twice before the first command ends', async () => {
+  const file = join(directory, 'count.txt')
+  const runner = routines([rule({ run: { command: `printf x >> '${file}'; sleep 0.2; printf ok`, stdin: 'none' } })])
+  // A poller's overlap delivers the same message while its command still runs: the claim, not the wait, decides.
+  expect(runner.handle(trigger())).toBe(true)
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(readFileSync(file, 'utf8')).toBe('x')
+  expect(store.routines.recent()).toHaveLength(1)
+  expect(messages).toHaveLength(1)
+})
+
+it('converges a run a previous process left running, and never runs its message again', async () => {
+  const file = join(directory, 'count.txt')
+  const stale = store.routines.start({ id: 'stale', routine: 'report', routineName: '报备', message: 'dingtalk:m1',
+    source: 'dingtalk', group: GROUP, report: REPORT, status: 'running', startedAt: '2026-03-01T00:00:00.000Z' })!
+  const runner = routines([rule({ run: { command: `printf x >> '${file}'; printf ok`, stdin: 'none' } })])
+  // No command survived the restart, so the run failed with a reason, and the panel reads that.
+  expect(runner.converge()).toBe(1)
+  expect(store.routines.get(stale.id)).toMatchObject({ status: 'failed', outcome: { error: expect.stringContaining('没有跑完') } })
+  expect(board.all.routines).toMatchObject({ state: 'error' })
+  const [view] = routineRunViews(store.routines.recent(20), clock)
+  expect(view).toMatchObject({ id: 'stale', state: 'failed' })
+  expect(view!.error).toContain('没有跑完')
+  // Its message stays recorded, so the same ID starts no second run and runs no command.
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()).toHaveLength(1)
+  expect(() => readFileSync(file, 'utf8')).toThrow()
 })
 
 it('reports a non-zero exit as failed and records it as a system problem', async () => {
@@ -144,6 +208,42 @@ it('stops a command at its timeout and reports that instead of its output', asyn
   expect(messages[0]!.text).toContain('超时（超过 5 秒）')
   expect(board.all.routines).toMatchObject({ state: 'error' })
 }, 60_000)
+
+it('kills the whole process group at a timeout, so a pipeline cannot hold its output open', async () => {
+  const started = Date.now()
+  const result = await shell('sleep 20 | cat', { timeoutMs: 300, signal: new AbortController().signal })
+  expect(result).toMatchObject({ timedOut: true, exitCode: null })
+  // `close` fires only once every holder of the output pipes is gone; killing the shell alone would wait for `sleep`.
+  expect(Date.now() - started).toBeLessThan(300 + 3_000)
+})
+
+it('stops a command its shutdown aborted, and records the run as failed instead of waiting for it', async () => {
+  const runner = routines([rule({ run: { command: 'sleep 20 | cat', stdin: 'none', timeoutSeconds: 900 } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const started = Date.now()
+  abort.abort()
+  await runner.stop()
+  // The command was killed with its process group, so shutdown does not wait for the pipeline's `sleep`.
+  expect(Date.now() - started).toBeLessThan(4_000)
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed' }])
+  expect(store.routines.recent()[0]!.outcome!.error).toContain('已停止')
+  expect(messages[0]!.text).toContain('执行失败')
+})
+
+it('gives a command a minimal environment, so a report cannot echo a credential', async () => {
+  vi.stubEnv('DEEPSEEK_API_KEY', 'sk-not-for-a-group')
+  // Only what a shell needs to find its tools and read its locale; the process's own settings stay out of the command.
+  expect(Object.keys(routineEnvironment({ PATH: '/bin', HOME: '/home/me', LANG: 'en_US.UTF-8', TZ: 'UTC',
+    DEEPSEEK_API_KEY: 'sk', SHELL: '/bin/zsh', TMPDIR: '/tmp' }))).toEqual(['PATH', 'HOME', 'LANG', 'TZ'])
+  const runner = routines([rule({ run: { command: 'printf "%s|%s" "$DEEPSEEK_API_KEY" "$HOME"', stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  const summary = store.routines.recent()[0]!.outcome!.summary
+  expect(summary).not.toContain('sk-not-for-a-group')
+  expect(summary).toContain(process.env.HOME ?? '/')
+  vi.unstubAllEnvs()
+})
 
 it('feeds the message to a command that asks for it', async () => {
   const runner = routines([rule({ run: { command: 'cat', stdin: 'message' } })])
@@ -195,6 +295,40 @@ it('waits for a confirmation, runs its command, and reports both steps', async (
   expect(board.all.routines).toMatchObject({ state: 'ready' })
 })
 
+it('lets only the person who started a run confirm it', async () => {
+  const file = join(directory, 'merged.txt')
+  const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了` } })])
+  runner.handle(trigger())
+  await runner.stop()
+  // A colleague in the report group cannot confirm it, and no command runs.
+  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('只有发起人 @王云鹤 可以确认这条。')
+  expect(store.routines.recent()[0]!.status).toBe('refused')
+  expect(() => readFileSync(file, 'utf8')).toThrow()
+  // The refusal ends that run's wait: even the initiator confirming it now runs nothing.
+  expect(runner.handle(confirmation('确认 #1', 'm3'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('确认 #1 未执行：这条已被拒绝确认。')
+  expect(() => readFileSync(file, 'utf8')).toThrow()
+  // A run started without a display name quotes the ID it recorded instead.
+  runner.handle(trigger({ id: 'dingtalk:m4', meta: { conversationId: GROUP, messageId: 'm4', actorIds: ['staff-1'] } }))
+  await runner.stop()
+  expect(runner.handle(confirmation('确认 #2', 'm5', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('只有发起人 @staff-1 可以确认这条。')
+  expect(() => readFileSync(file, 'utf8')).toThrow()
+})
+
+it('lets an ID the rule lists confirm a run beside the person who started it', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' }, confirmers: ['staff-9'] })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-9' } }))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]).toMatchObject({ status: 'confirmed', confirmed: { by: 'staff-9' } })
+})
+
 it('accepts the bare word while one run waits, and asks for a number when several do', async () => {
   const runner = routines([rule({ confirm: { command: 'printf merged' } }),
     rule({ id: 'alert', name: '预警', when: { group: GROUP, matches: '^预警' }, confirm: { command: 'printf cleared' } })])
@@ -231,8 +365,9 @@ it('refuses a confirmation after its deadline, and runs nothing', async () => {
   expect(store.routines.recent()[0]!.status).toBe('expired')
   expect(() => readFileSync(file, 'utf8')).toThrow()
   expect(board.all.routines).toMatchObject({ state: 'error', detail: 'Routine "报备" #1 expired without confirmation' })
-  // The panel reads the same lapse as expired, without a write.
+  // The overview and the panel's own endpoint read the same lapse as expired, from the same row, without a write.
   expect(runRow(store.routines.recent()[0]!, clock).status).toBe('expired')
+  expect(routineRunViews(store.routines.recent(20), clock)[0]!.state).toBe('expired')
 })
 
 it('runs one confirmation once, and refuses the number afterwards', async () => {
@@ -246,6 +381,35 @@ it('runs one confirmation once, and refuses the number afterwards', async () => 
   await runner.stop()
   expect(messages.at(-1)!.text).toBe('确认 #1 未执行：这条已经确认过了。')
   expect(readFileSync(file, 'utf8')).toBe('merged')
+})
+
+it('records a failed confirmation command as the run\'s failure, and the panel shows it', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf "无法合并" >&2; exit 4' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await runner.stop()
+  // The run's own command succeeded; the write a person confirmed did not, and that is what the run now says.
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed',
+    confirmed: { by: 'staff-1', outcome: { ok: false, exitCode: 4, error: '退出码 4' } } }])
+  const [view] = routineRunViews(store.routines.recent(20), clock)
+  expect(view).toMatchObject({ state: 'failed' })
+  expect(view!.error).toBe('退出码 4')
+  expect(messages.at(-1)!.text).toContain('确认 #1 执行失败：退出码 4')
+  expect(board.all.routines).toMatchObject({ state: 'error', detail: 'Routine "报备" #1 failed: 退出码 4' })
+})
+
+it('confirms a waiting run after the rule\'s report group changed', async () => {
+  let current = [rule({ confirm: { command: 'printf merged' } })]
+  const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
+    rules: () => current, now: () => clock, lifetime: abort.signal })
+  runner.handle(trigger())
+  await runner.stop()
+  // The rule now reports somewhere else; the run still waits in the group it reported into, and confirms there.
+  current = [rule({ confirm: { command: 'printf merged' }, report: { to: 'cid-new' } })]
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('confirmed')
 })
 
 it('refuses a number no run waits for', async () => {
@@ -307,12 +471,44 @@ it('answers a rule\'s message without opening a ticket, while the next request s
   expect(h.candidates()).toEqual([request.id])
 })
 
+it('converges the runs a restart left running before a Source delivers anything', async () => {
+  h = await startRuntime(seeded => {
+    seeded.routines.start({ id: 'left-running', routine: 'report', routineName: '报备', message: 'dingtalk:old', source: 'dingtalk',
+      group: CHAT, report: CHAT, status: 'running', startedAt: '2026-03-01T00:00:00.000Z' })
+  })
+  // The previous process owned that command and ended with it, so the run failed rather than staying live for ever.
+  expect(h.runtime.store.routines.get('left-running')).toMatchObject({ status: 'failed' })
+  expect(h.runtime.health.routines).toMatchObject({ state: 'error' })
+  // The panel's own endpoint answers the same run with the failure text it can show.
+  const { status, body } = await h.api('GET', 'routines/runs')
+  expect(status).toBe(200)
+  expect(body).toMatchObject([{ id: 'left-running', routine: '报备', state: 'failed' }])
+  expect(JSON.stringify(body)).toContain('没有跑完')
+})
+
+it('shows a failed confirmation through the endpoint the panel reads', async () => {
+  h = await startRuntime(seeded => {
+    const settings = seeded.settings()
+    seeded.saveSettings({ ...settings, executor: { ...settings.executor, routines: [RoutineSchema.parse({ id: 'report', name: '报备',
+      when: { group: CHAT, matches: '^报备' }, run: { command: 'printf 开售护航已就绪' }, report: { to: CHAT },
+      confirm: { command: 'printf "无法合并" >&2; exit 4' } })] } })
+  })
+  expect(h.runtime.receive(feishu('1', '报备：明天 10 点开售'))).toBe('stored')
+  await h.runtime.routines.stop()
+  expect(h.runtime.receive(feishu('2', '确认 #1'))).toBe('stored')
+  await h.runtime.routines.stop()
+  const { body } = await h.api('GET', 'routines/runs')
+  const first = Array.isArray(body) ? body[0] as { state?: string; error?: string } | undefined : undefined
+  expect(first).toMatchObject({ state: 'failed' })
+  expect(first!.error).toContain('退出码 4')
+})
+
 it('projects a stored run into the panel shape, renaming status to state', () => {
   // `GET routines/runs` answers the panel's shape; the stored row keeps its own column names.
   const run = store.routines.start({ id: 'r1', routine: 'report', routineName: '报备', message: 'm1', source: 'dingtalk', group: GROUP,
     report: REPORT, status: 'succeeded', startedAt: new Date(clock).toISOString(),
     outcome: { ok: true, exitCode: 0, timedOut: false, summary: 'ok' } })!
-  const [view] = routineRunViews(store.routines.recent(20))
+  const [view] = routineRunViews(store.routines.recent(20), clock)
   expect(view).toMatchObject({ id: run.id, routine: '报备', state: 'succeeded', summary: 'ok' })
   expect((view as { startedAt: string }).startedAt).toBe(run.startedAt)
 })

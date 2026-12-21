@@ -35,6 +35,13 @@ it('adds a routine, saves it into the Executor block, and shows the saved rule a
   await type(field<HTMLInputElement>(zh.automationMatches), '^磁盘')
   await type(field<HTMLTextAreaElement>(zh.automationCommand), 'df -h')
   await type(field<HTMLSelectElement>(zh.automationStdin), 'none')
+  // The number fields carry the server's own bounds, so a value out of range is refused before the round trip.
+  expect(field<HTMLInputElement>(zh.automationTimeout).min).toBe('5')
+  expect(field<HTMLInputElement>(zh.automationTimeout).max).toBe('900')
+  expect(field<HTMLInputElement>(zh.automationConfirmTtl).min).toBe('1')
+  expect(field<HTMLInputElement>(zh.automationConfirmTtl).max).toBe('720')
+  // The sender field says which identifier it takes, because a display name never matches.
+  expect(text()).toContain(zh.automationSenderHint)
   await type(field<HTMLInputElement>(zh.automationTimeout), '30')
   await type(field<HTMLInputElement>(zh.automationReportTo), 'cid/ops')
   await type(field<HTMLInputElement>(zh.automationConfirmKeyword), '确认')
@@ -61,7 +68,9 @@ it('adds a routine, saves it into the Executor block, and shows the saved rule a
 it('says a regular expression is invalid where it is typed, and refuses to save it', async () => {
   await openAutomation()
   await click(zh.automationAdd)
+  await type(field<HTMLInputElement>(zh.automationName), '查看磁盘')
   await type(field<HTMLInputElement>(zh.automationGroup), 'cid/alerts')
+  await type(field<HTMLInputElement>(zh.automationReportTo), 'cid/ops')
   await type(field<HTMLInputElement>(zh.automationMatches), '([unclosed')
   // The card carries the engine's own words, so an expression nobody can match is never saved silently.
   expect(document.querySelector('.dt-routine [role="alert"]')?.textContent).toMatch(/^正则表达式无效：.+/)
@@ -75,8 +84,26 @@ it('says a regular expression is invalid where it is typed, and refuses to save 
   expect(server.routines).toHaveLength(1)
 })
 
+it('refuses a save that leaves out a field a run cannot do without', async () => {
+  await openAutomation()
+  await click(zh.automationAdd)
+  await type(field<HTMLInputElement>(zh.automationName), '查看磁盘')
+  // No group and no report group: the rule would match nothing and could report nowhere.
+  await click(zh.save)
+  expect(server.requests.some(request => request.method === 'PUT')).toBe(false)
+  expect(document.querySelector('.dt-toast')?.textContent).toBe(zh.automationIncomplete)
+  // Filling them is all the save needed.
+  await type(field<HTMLInputElement>(zh.automationGroup), 'cid/alerts')
+  await type(field<HTMLInputElement>(zh.automationReportTo), 'cid/ops')
+  await type(field<HTMLTextAreaElement>(zh.automationCommand), 'df -h')
+  await click(zh.save)
+  expect(server.routines).toHaveLength(1)
+})
+
 it('renders each run with its own state badge and opens a failed run\'s error on request', async () => {
   server.routineRuns = [
+    { id: 'run-5', routine: '查看磁盘', state: 'expired', startedAt: '2026-09-23T00:04:00Z', summary: '开售护航已就绪' },
+    { id: 'run-4', routine: '查看磁盘', state: 'pending', startedAt: '2026-09-23T00:03:00Z', summary: '开售护航已就绪' },
     { id: 'run-3', routine: '查看磁盘', state: 'failed', startedAt: '2026-09-23T00:02:00Z', summary: '磁盘只剩 1%',
       error: 'df: /data: Permission denied' },
     { id: 'run-2', routine: '查看磁盘', state: 'succeeded', startedAt: '2026-09-23T00:01:00Z', summary: '已用 82%' },
@@ -84,15 +111,16 @@ it('renders each run with its own state badge and opens a failed run\'s error on
   ]
   await openAutomation()
   const rows = all('.dt-routine-runs tbody tr')
-  expect(rows.map(row => row.querySelector('.dt-tag')?.textContent)).toEqual([zh['automationRun.failed'],
-    zh['automationRun.succeeded'], zh['automationRun.running']])
-  expect(rows.map(row => row.querySelector('.dt-tag')?.getAttribute('data-tone'))).toEqual(['danger', 'success', 'info'])
-  expect(rows.map(row => row.children[0]?.textContent)).toEqual(['run-3', 'run-2', 'run-1'])
+  expect(rows.map(row => row.querySelector('.dt-tag')?.textContent)).toEqual([zh['automationRun.expired'],
+    zh['automationRun.pending'], zh['automationRun.failed'], zh['automationRun.succeeded'], zh['automationRun.running']])
+  expect(rows.map(row => row.querySelector('.dt-tag')?.getAttribute('data-tone')))
+    .toEqual(['neutral', 'warning', 'danger', 'success', 'info'])
+  expect(rows.map(row => row.children[0]?.textContent)).toEqual(['run-5', 'run-4', 'run-3', 'run-2', 'run-1'])
   // The error belongs to the failed row only, and stays folded until it is asked for.
   expect(text()).not.toContain('df: /data: Permission denied')
-  await click(rows[0]!.querySelector<HTMLElement>('.dt-textlink')!)
+  await click(rows[2]!.querySelector<HTMLElement>('.dt-textlink')!)
   expect(text()).toContain('df: /data: Permission denied')
-  await click(rows[0]!.querySelector<HTMLElement>('.dt-textlink')!)
+  await click(rows[2]!.querySelector<HTMLElement>('.dt-textlink')!)
   expect(text()).not.toContain('df: /data: Permission denied')
 })
 

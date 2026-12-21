@@ -240,6 +240,9 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    // No command of a previous process survived the restart, so no run it left `running` is still going. Converging them
+    // first keeps a Source's reread of an old message from starting a second run, and the panel from showing one as live.
+    this.routines.converge()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
