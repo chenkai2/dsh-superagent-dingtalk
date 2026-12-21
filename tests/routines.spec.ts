@@ -455,13 +455,50 @@ it('numbers runs per rule, settling the number before the command ends', async (
     ['report', 2, 'succeeded'], ['report', 1, 'succeeded']])
 })
 
+it('puts exactly two fences in a pending report, with the instruction alone in the second', async () => {
+  const output = '====\n副本数: 6\n===='
+  const runner = routines([rule({ run: { command: `printf '%s' '${output}'`, stdin: 'none' }, confirm: { command: 'printf merged' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  const text = messages[0]!.text
+  const parts = text.split('```')
+  // Two fences, each closed on its own: the output first, the instruction second, nothing nested.
+  expect(parts).toHaveLength(5)
+  expect(parts[1]).toBe('\n====\n副本数: 6\n====\n')
+  expect(parts[3]).toBe('\n确认 #1\n')
+  expect(parts[4]).toBe('')
+})
+
+it('offers the instruction below a failed run too, once', async () => {
+  const runner = routines([rule({ run: { command: 'printf boom >&2; exit 3', stdin: 'none' }, confirm: { command: 'printf merged' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  const text = messages[0]!.text
+  expect(text).toContain('例行任务「报备」#1 执行失败：退出码 3')
+  // A person may retry, so the instruction is still offered.
+  expect(text.split('```')[3]).toBe('\n确认 #1\n')
+  expect(store.routines.recent()[0]!.status).toBe('failed')
+})
+
+it('names the rule in the instruction when more than one rule confirms into the group', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } }),
+    rule({ id: 'alert', name: '预警', when: { group: GROUP, matches: '^预警' }, confirm: { command: 'printf cleared' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  // The same number may wait in either rule, so the bare form would be ambiguous.
+  expect(messages.at(-1)!.text).toContain('```\n确认 报备 #1\n```')
+  expect(messages.at(-1)!.text).not.toContain('```\n确认 #1\n```')
+})
+
 it('waits for a confirmation, runs its command, and reports both steps', async () => {
   const file = join(directory, 'merged.txt')
   const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了` } })])
   runner.handle(trigger())
   await runner.stop()
   expect(store.routines.recent()).toMatchObject([{ status: 'pending', number: 1, expiresAt: '2026-03-02T00:00:00.000Z' }])
-  expect(messages.at(-1)!.text).toContain('回复「确认 #1」执行下一步；24 小时内有效。')
+  // The instruction is a fence of its own, below the output's fence, so it can be copied whole.
+  expect(messages.at(-1)!.text).toContain('回复下面的指令确认执行；24 小时内有效。\n\n```\n确认 #1\n```')
+  expect(messages.at(-1)!.text.split('```')[3]).toBe('\n确认 #1\n')
   expect(runner.handle(confirmation('确认 #1'))).toBe(true)
   await runner.stop()
   expect(store.routines.recent()).toMatchObject([{ status: 'confirmed', confirmed: { by: 'staff-1', outcome: { ok: true, exitCode: 0 } } }])
@@ -592,6 +629,7 @@ it('refuses a confirmation after its deadline, and runs nothing', async () => {
   expect(runner.handle(confirmation('确认 #1'))).toBe(true)
   await runner.stop()
   expect(messages.at(-1)!.text).toBe('确认 #1 未执行：1 小时内没有确认，已过期。')
+  expect(messages.at(-1)!.text).not.toContain('```')
   expect(store.routines.recent()[0]!.status).toBe('expired')
   expect(() => readFileSync(file, 'utf8')).toThrow()
   expect(board.all.routines).toMatchObject({ state: 'error', detail: 'Routine "报备" #1 expired without confirmation' })
@@ -610,6 +648,8 @@ it('runs one confirmation once, and refuses the number afterwards', async () => 
   expect(runner.handle(confirmation('确认 #1', 'm3'))).toBe(true)
   await runner.stop()
   expect(messages.at(-1)!.text).toBe('确认 #1 未执行：这条已经确认过了。')
+  // Nothing waits any more, so no instruction is offered.
+  expect(messages.at(-1)!.text).not.toContain('```')
   expect(readFileSync(file, 'utf8')).toBe('merged')
 })
 

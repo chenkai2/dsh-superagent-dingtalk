@@ -413,10 +413,10 @@ export class Routines {
       routine.run.timeoutSeconds * 1000)
     // Shutdown stopped waiting for this command and recorded its run already; the Store is closing.
     if (this.closing) return
-    const built = this.compose(raw, routine.run.timeoutSeconds, routine.confirm
-      ? `回复「${routine.confirm.keyword} #${run.number}」执行下一步；${routine.confirm.ttlHours} 小时内有效。` : '',
-    found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
-      : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
+    const built = this.compose(raw, routine.run.timeoutSeconds,
+      routine.confirm ? this.confirmInstruction(routine, run.number) : '',
+      found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
+        : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
     const ended = this.host.now()
     const done: RoutineRun = { ...run, endedAt: nowIso(ended), outcome: built.outcome,
       // A failed run waits for nobody: there is nothing a person would confirm.
@@ -500,6 +500,22 @@ export class Routines {
     // The claim is a compare-and-set: two confirmations of one number race, and exactly one of them runs the command.
     if (!this.host.store.routines.claim(claimed)) return answer(`确认 #${subject.number} 未执行：这条已经确认过了。`)
     this.track(claimed.id, this.perform(routine, claimed, trigger))
+  }
+
+  /**
+   * The lines that ask a person to confirm, with the instruction alone in a fence of its own so it can be copied whole.
+   *
+   * A number is unique within its rule, so `确认 #3` alone is enough unless more than one rule reports into this
+   * conversation: the instruction then names the rule, because the same number may be waiting in another one.
+   * @param routine The rule whose run waits for a confirmation.
+   * @param number The run's number within its rule.
+   * @returns One explanatory line, a blank line, and a fence holding only the instruction.
+   */
+  private confirmInstruction(routine: Routine, number: number): string {
+    const { keyword, ttlHours } = routine.confirm!
+    const reporting = this.host.rules().filter(rule => rule.confirm && rule.report.to === routine.report.to)
+    const instruction = reporting.length > 1 ? `${keyword} ${routine.name} #${number}` : `${keyword} #${number}`
+    return `回复下面的指令确认执行；${ttlHours} 小时内有效。\n\n\`\`\`\n${instruction}\n\`\`\``
   }
 
   /** Runs the confirmed command of `run` and records and reports its outcome. */
