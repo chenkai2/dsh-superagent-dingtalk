@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Routines, clampWords, confirmAttempt, routineGate, runRow } from '../src/app/routines.ts'
+import { routineRunViews } from '../src/app/routines-view.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { IM_WORDS, wordCount } from '../src/infra/text.ts'
@@ -304,4 +305,14 @@ it('answers a rule\'s message without opening a ticket, while the next request s
   h.runtime.receive(request)
   await h.runtime.idle()
   expect(h.candidates()).toEqual([request.id])
+})
+
+it('projects a stored run into the panel shape, renaming status to state', () => {
+  // `GET routines/runs` answers the panel's shape; the stored row keeps its own column names.
+  const run = store.routines.start({ id: 'r1', routine: 'report', routineName: '报备', message: 'm1', group: GROUP,
+    report: REPORT, status: 'succeeded', startedAt: new Date(clock).toISOString(),
+    outcome: { exitCode: 0, timedOut: false, summary: 'ok' } })!
+  const [view] = routineRunViews(store.routines.recent(20))
+  expect(view).toMatchObject({ id: run.id, routine: '报备', state: 'succeeded', summary: 'ok' })
+  expect((view as { startedAt: string }).startedAt).toBe(run.startedAt)
 })

@@ -329,6 +329,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/routines.ts` | The automation rules of `executor.routines`: `Routines` matches a person's message against the rules and runs its command through `/bin/sh -c` in the background, records the run under a per-rule number, reports it into the configured conversation, and answers a confirmation with the rule's second command; `routineGate` is the one gate a Source's Trigger passes before the Engine |
+| `src/app/routines-view.ts` | Projects a stored routine run for `GET routines/runs`: renames `status` to the panel's `state`, folds the failure text into `error`, and keeps the run number and start time as stored |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |

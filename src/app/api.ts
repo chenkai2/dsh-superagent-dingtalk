@@ -1,4 +1,5 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
+import type { RoutineRunView } from './routines-view.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { BrowseView } from './browse.ts'
 import type { PeopleView } from './people.ts'
@@ -65,6 +66,8 @@ export interface Api {
   'POST executor/pause': { body: { paused: boolean }; response: { paused: boolean } }
   'PUT settings/:block': { body: { value: unknown; revision: number }; response: { revision: number; restarting: boolean } }
   'GET policy/history': { response: HistoryView }
+  // The panel's run history reads its own endpoint, so a host without routines answers 404 instead of an empty list.
+  'GET routines/runs': { response: RoutineRunView[] }
   'POST policy-sync/:id': { response: { policy: unknown } }
   'POST setup/check': { response: { restarting: true } }
   'GET models': { response: ModelCatalog }
