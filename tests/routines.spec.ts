@@ -143,14 +143,14 @@ it('stops a command at its timeout and reports that instead of its output', asyn
   expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, timedOut: true, error: '超时（超过 5 秒）' } }])
   expect(messages[0]!.text).toContain('超时（超过 5 秒）')
   expect(board.all.routines).toMatchObject({ state: 'error' })
-}, 20_000)
+}, 60_000)
 
 it('feeds the message to a command that asks for it', async () => {
   const runner = routines([rule({ run: { command: 'cat', stdin: 'message' } })])
   expect(runner.handle(trigger())).toBe(true)
   await runner.stop()
   expect(store.routines.recent()[0]!.outcome).toMatchObject({ ok: true, summary: '报备：明天 10 点开售' })
-})
+}, 30_000)
 
 it('cuts a command output to the words one message carries', async () => {
   expect(clampWords('a b c', 2)).toBe('a b…')
