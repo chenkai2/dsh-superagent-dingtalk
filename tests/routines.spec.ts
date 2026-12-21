@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Routines, confirmAttempt, reportBody, routineEnvironment, routineGate, runRow, shell } from '../src/app/routines.ts'
+import { Routines, confirmAttempt, renderBlocks, reportBlocks, reportBody, routineEnvironment, routineGate, runRow, shell } from '../src/app/routines.ts'
 import { routineRunViews } from '../src/app/routines-view.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
@@ -405,20 +405,47 @@ it('feeds the message to a command that asks for it', async () => {
   expect(store.routines.recent()[0]!.outcome).toMatchObject({ ok: true, summary: '报备：明天 10 点开售' })
 }, 30_000)
 
-it('renders the output as a quote, so its lines and rules stay literal without a wall of code', async () => {
+it('renders labeled lines as a table, and keeps every other line as its own paragraph', async () => {
   const output = '====\n开售: 明天 10:00\n副本数: 6\n===='
   const runner = routines([rule({ run: { command: `printf '%s' '${output}'`, stdin: 'none' } })])
   expect(runner.handle(trigger())).toBe(true)
   await runner.stop()
   const text = messages[0]!.text
-  // Each line is quoted: `====` stays a literal line instead of turning the line above it into a heading.
-  expect(text).toContain('> ====\n> 开售: 明天 10:00\n> 副本数: 6\n> ====')
-  // The breaks survive: one `> ` per line.
-  expect(text.split('\n> ')).toHaveLength(5)
+  // The two labeled lines form one table, in the order the command printed them.
+  expect(text).toContain('| 项 | 值 |\n| --- | --- |\n| 开售 | 明天 10:00 |\n| 副本数 | 6 |')
+  // The unlabeled lines stay literal paragraphs on either side of it, and nothing is quoted.
+  expect(text).toContain('====\n\n| 项 | 值 |')
+  expect(text).toContain('| 副本数 | 6 |\n\n====')
+  expect(text).not.toContain('> ')
   // A command that prints no copy line gets no output fence.
   expect(text).not.toContain('```')
   expect(text.split('\n')[0]).toBe('例行任务「报备」#1 执行成功（退出码 0）')
   expect(store.routines.recent()[0]!.outcome!.summary).toBe(output)
+})
+
+it('groups labeled lines into tables and keeps a stray line out of them', async () => {
+  const output = '类型: 杂志型\n判定: 有 2 条「加购」数字\n开售: 2026-12-22T11:00:00+08:00\n…………\n生效时段: 2026-12-22 10:30'
+  const runner = routines([rule({ run: { command: `printf '%s' '${output}'`, stdin: 'none' } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await runner.stop()
+  const text = messages[0]!.text
+  // The first three labeled lines are one table, in the order the command printed them.
+  expect(text).toContain('| 项 | 值 |\n| --- | --- |\n| 类型 | 杂志型 |\n| 判定 | 有 2 条「加购」数字 |\n'
+    + '| 开售 | 2026-12-22T11:00:00+08:00 |')
+  // The unlabeled line breaks the table: it stays a paragraph, and the next labeled line opens another table.
+  expect(text).toContain('| 开售 | 2026-12-22T11:00:00+08:00 |\n\n…………\n\n| 项 | 值 |')
+  expect(text).not.toContain('| ………… |')
+})
+
+it('escapes a pipe in a table cell, caps one table at twenty rows, and leaves an unlabeled body tableless', () => {
+  expect(renderBlocks(reportBlocks(['管道: a | b', '另一行: c'])))
+    .toBe('| 项 | 值 |\n| --- | --- |\n| 管道 | a \\| b |\n| 另一行 | c |')
+  expect(renderBlocks(reportBlocks(['====', '没有标签的行']))).toBe('====\n\n没有标签的行')
+  // A longer run keeps its first twenty rows and continues as text, rather than opening a second table.
+  const blocks = reportBlocks(Array.from({ length: 21 }, (_, index) => `项${index}: ${index}`))
+  expect(blocks.map(block => block.kind)).toEqual(['table', 'text'])
+  const table = blocks[0]
+  expect(table?.kind === 'table' ? table.rows : []).toHaveLength(20)
 })
 
 it('cuts a long output at a line boundary and marks what it dropped', async () => {
@@ -437,9 +464,9 @@ it('cuts a long output at a line boundary and marks what it dropped', async () =
   await runner.stop()
   const text = messages[0]!.text
   expect(wordCount(text)).toBeLessThanOrEqual(IM_WORDS)
-  // Whole lines only: the last kept line ends as the command printed it, then the ellipsis line closes the quote.
-  expect(text).toMatch(/> 第\d+行\n> …$/)
-  expect(text).toContain('> 第0行')
+  // Whole lines only: the last kept line ends as the command printed it, then one ellipsis paragraph.
+  expect(text).toMatch(/第\d+行\n\n…$/)
+  expect(text).toContain('第0行')
   expect(text).not.toContain('第399行')
 })
 
@@ -501,8 +528,8 @@ it('offers no copy line once a confirmation has written the values', async () =>
   const text = messages.at(-1)!.text
   // No fence at all: the values are written, and no instruction is offered a second time.
   expect(text).not.toContain('```')
-  expect(text).toContain('> 已写入：daogou 120 · api-shop-sc 30')
-  expect(text).toContain('> [copy] daogou 63 · api-shop-sc 28')
+  expect(text).toContain('| 已写入 | daogou 120 · api-shop-sc 30 |')
+  expect(text).toContain('[copy] daogou 63 · api-shop-sc 28')
   expect(text).not.toContain('执行成功')
 })
 
@@ -517,7 +544,7 @@ it('fences a copy line even when the command failed', async () => {
   expect(text.split('\n')[0]).toContain('执行失败：退出码 2')
   expect(text.split('```')).toHaveLength(5)
   expect(text.split('```')[1]).toBe('\ndaogou 63 · api-shop-sc 28\n')
-  expect(text).toContain('> 错误: HTTP 502')
+  expect(text).toContain('| 错误 | HTTP 502 |')
 })
 
 it('keeps a body line that looks like a fence from ending the message structure', async () => {
@@ -529,11 +556,11 @@ it('keeps a body line that looks like a fence from ending the message structure'
   const text = messages[0]!.text
   // The body's three backticks become full-width, so the message still has exactly one fence: the instruction.
   expect(text.split('```')).toHaveLength(3)
-  expect(text).toContain('> ｀｀｀js')
-  // An already-quoted line just gets one more `> `, and `====` stays literal.
-  expect(text).toContain('> > 已有引用')
-  expect(text).toContain('> ====')
-  expect(text).toContain('> 普通行')
+  expect(text).toContain('｀｀｀js')
+  // A line that already starts with `>` is left as written, and `====` stays literal.
+  expect(text).toContain('> 已有引用')
+  expect(text).toContain('====')
+  expect(text).toContain('普通行')
 })
 
 it('puts exactly two fences in a pending report: the copy line first, the instruction second', async () => {
@@ -547,8 +574,9 @@ it('puts exactly two fences in a pending report: the copy line first, the instru
   expect(parts).toHaveLength(5)
   // The prefix is not part of what a person copies.
   expect(parts[1]).toBe('\ndaogou 63 · api-shop-sc 28\n')
-  // Everything else is quoted, right below the copy fence.
-  expect(parts[2]).toContain('> NEVIS 定时弹性伸缩 · 试运行\n> 类型: 杂志型')
+  // Everything else follows the copy fence: a paragraph, then the labeled line as a table row.
+  expect(parts[2]).toContain('NEVIS 定时弹性伸缩 · 试运行')
+  expect(parts[2]).toContain('| 类型 | 杂志型 |')
   expect(parts[3]).toBe(`\n#${store.routines.recent()[0]!.token!}\n`)
   expect(parts[4]).toBe('')
 })
@@ -560,8 +588,8 @@ it('offers the instruction below a failed run too, once', async () => {
   const text = messages[0]!.text
   expect(text).toContain('例行任务「报备」#1 执行失败：退出码 3')
   // A person may retry, so the instruction is still offered.
-  // The failure's own words are quoted too, and the instruction is the run's only fence.
-  expect(text).toContain('> boom')
+  // The failure's own words are shown too, and the instruction is the run's only fence.
+  expect(text).toContain('boom')
   expect(text.split('```')).toHaveLength(3)
   expect(text.split('```')[1]).toBe(`\n#${store.routines.recent()[0]!.token!}\n`)
   expect(store.routines.recent()[0]!.status).toBe('failed')

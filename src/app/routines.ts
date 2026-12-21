@@ -198,6 +198,80 @@ const BODY_FENCE = /```+/g
 const unfenced = (line: string): string => line.replace(BODY_FENCE, '｀｀｀')
 
 /** One command output split into the line a person copies and the lines they read. */
+/** How a body line may be read: `标签: 值` becomes one table row, and anything else stays a paragraph. */
+const LABEL_LINE = /^([^\s:：]{1,20})[:：]\s*(.*)$/
+/** A line Markdown already treats as structure keeps it, rather than becoming a table row. */
+const STRUCTURED = /^(?:```|[-*+]\s|\d+[.)]\s)/
+/** How many rows one table may hold; a longer run continues as text. */
+const TABLE_ROWS = 20
+/** One block of a report body: consecutive labeled lines as a table, or lines that read as paragraphs. */
+type ReportBlock = { kind: 'table'; rows: { label: string; value: string }[] } | { kind: 'text'; lines: string[] }
+
+/** A table cell keeps its own text: a `|` would end the cell. */
+const cell = (text: string): string => text.replace(/\|/g, '\\|')
+
+/**
+ * Groups body lines into tables and paragraphs.
+ *
+ * A quote collapses in the conversation, so the report uses the two shapes Markdown renders reliably: consecutive
+ * `标签: 值` lines become table rows, and every other line stays a paragraph of its own. A run of rows longer than
+ * `TABLE_ROWS` puts its first rows in a table and the rest in text, and a line that is not `标签: 值` closes the table.
+ * @param lines The body lines, in order, already cut to the budget.
+ * @returns The blocks in the order the command printed them.
+ */
+export function reportBlocks(lines: readonly string[]): ReportBlock[] {
+  const blocks: ReportBlock[] = []
+  let rows: { label: string; value: string }[] = []
+  let text: string[] = []
+  let overflow = false
+  const flushRows = (): void => {
+    if (rows.length) blocks.push({ kind: 'table', rows })
+    rows = []
+  }
+  const flushText = (): void => {
+    if (text.length) blocks.push({ kind: 'text', lines: text })
+    text = []
+  }
+  for (const line of lines) {
+    const labeled = STRUCTURED.test(line) ? null : LABEL_LINE.exec(line)
+    if (labeled && !overflow && rows.length < TABLE_ROWS) {
+      flushText()
+      rows.push({ label: labeled[1]!, value: labeled[2]!.trim() })
+      continue
+    }
+    if (labeled && (overflow || rows.length >= TABLE_ROWS)) {
+      // A longer run keeps the rows it has and continues as text; it does not open a second table.
+      flushRows()
+      overflow = true
+      text.push(line)
+      continue
+    }
+    flushRows()
+    overflow = false
+    text.push(line)
+  }
+  flushRows()
+  flushText()
+  return blocks
+}
+
+/**
+ * Renders body blocks as Markdown: a table with its header row, then each remaining line as a paragraph of its own.
+ * @param blocks The blocks `reportBlocks` grouped.
+ * @returns The report body, or the empty string when there is nothing to show.
+ */
+export function renderBlocks(blocks: readonly ReportBlock[]): string {
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (block.kind === 'table') {
+      parts.push(['| 项 | 值 |', '| --- | --- |', ...block.rows.map(row => `| ${cell(row.label)} | ${cell(row.value)} |`)].join('\n'))
+      continue
+    }
+    parts.push(...block.lines.map(line => unfenced(line)))
+  }
+  return parts.filter(part => part.trim().length > 0).join('\n\n')
+}
+
 interface ReportBody {
   /** What the `[copy] ` line said, without its prefix; `undefined` when the command printed none. */
   copy?: string
@@ -748,10 +822,12 @@ export class Routines {
     const build = (budget: number): { text: string; summary: string } => {
       const report = reportBody(body, budget, copyable)
       const copy = report.copy === undefined ? '' : `\`\`\`\n${unfenced(report.copy)}\n\`\`\``
-      const quote = [...report.lines.map(line => `> ${unfenced(line)}`), ...report.cut ? ['> …'] : []].join('\n')
+      // A table for the labeled lines, a paragraph for everything else: a quote collapses into one block in the chat.
+      const rendered = renderBlocks(reportBlocks(report.lines))
+      const bodyText = [rendered, ...report.cut ? ['…'] : []].filter(part => part.length > 0).join('\n\n')
       const summary = [report.copy, ...report.lines].filter((line): line is string => line !== undefined && line.length > 0)
         .join('\n') + (report.cut ? '\n…' : '')
-      return { text: reportText(first, copy, quote, tail), summary }
+      return { text: reportText(first, copy, bodyText, tail), summary }
     }
     let budget = Math.max(0, IM_WORDS - wordCount(first) - wordCount(tail) - 4)
     let built = build(budget)
