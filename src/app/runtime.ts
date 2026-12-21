@@ -40,6 +40,7 @@ import { pullEndNotices } from '../sources/github-pull.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
+import { Routines, routineGate } from './routines.ts'
 import { Setup } from './setup.ts'
 import { feishuSettings } from '../sources/feishu.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
@@ -74,6 +75,7 @@ export class Runtime extends Service implements SourceHost {
   readonly executor: DshExecutor
   readonly assessor: MasterAssessor
   readonly outbox: Outbox
+  readonly routines: Routines
   readonly engine: Engine
   readonly passes: Passes
   readonly ready: Promise<void>
@@ -88,6 +90,8 @@ export class Runtime extends Service implements SourceHost {
   private stopping?: Promise<void>
   private readonly sourceDeps: SourceContextDeps
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
+  /** What every Source's Trigger goes through: a matching routine takes it, and the rest reaches the Engine. */
+  private readonly gatedReceive: (trigger: Trigger) => ReceiveResult
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
@@ -152,6 +156,8 @@ export class Runtime extends Service implements SourceHost {
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, logger: loggerOf(ctx), paused: () => this.paused() })
+      const routines = this.routines = new Routines({ store, outbox, health: board.claim('routines', { state: 'ready', detail: 'No routine has run yet' }),
+        rules: () => store.settings().executor.routines, now: () => Date.now(), lifetime: this.lifetime })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
@@ -179,9 +185,12 @@ export class Runtime extends Service implements SourceHost {
       const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)) }
       const passes = this.passes = new Passes({ engine: { receive: trigger => engine.receive(trigger), evaluateDue }, effects,
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
+      // A routine answers a matching message before the Policy judges it; every other message reaches the Engine unchanged.
+      this.gatedReceive = routineGate(routines, trigger => passes.receive(trigger))
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
-        get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger),
+        get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
+        receive: trigger => runtime.receive(trigger),
         // A Source that enrolls itself writes through the same settings path the panel uses, so the revision moves with it.
         saveSourceConfig: async (id, config) => {
           const block = `source:${id}` as const
@@ -221,7 +230,7 @@ export class Runtime extends Service implements SourceHost {
     return ticketEnvironment({ deployment, sources, settings: this.store.settings(), ticket, ...trigger ? { trigger } : {} })
   }
   checkSetup(): void { this.setup.check() }
-  receive(trigger: Trigger): ReceiveResult { return this.passes.receive(trigger) }
+  receive(trigger: Trigger): ReceiveResult { return this.gatedReceive(trigger) }
   idle(): Promise<void> { return this.passes.idle() }
   pump(): Promise<void> { return this.passes.pump() }
   sendReplies(): Promise<void> { return this.outbox.sent() }
@@ -269,6 +278,8 @@ export class Runtime extends Service implements SourceHost {
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
       this.executor.dispose()
+      // The rules' commands stop with the lifetime's abort; waiting for them keeps the Store open under their last write.
+      await this.routines.stop()
       this.sessions.dispose()
       for (const dispose of this.disposers.reverse()) dispose()
       await sessionPersistenceOf(this.ctx).flush()

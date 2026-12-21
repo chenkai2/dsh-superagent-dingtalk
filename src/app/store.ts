@@ -8,6 +8,7 @@ import { KV, type Family, type Key } from '../kv.ts'
 import type { DeliverySender, SendFailure } from '../sources/kind.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
+import type { RoutineRun } from './routines.ts'
 import { Versions } from './versions.ts'
 import { storeReads } from './store-read.ts'
 
@@ -50,6 +51,15 @@ const SETS: Record<string, Record<string, string>> = {
   // Composite key (ticketId + thread) used to preserve per-conversation reply order.
   outbox: { dropped: "TEXT AS (value ->> '$.dropped.at')", pending: `TEXT AS (CASE WHEN value ->> '$.status' = 'pending'
     AND value ->> '$.ticketId' IS NOT NULL THEN (value ->> '$.ticketId') || ' ' || (value ->> '$.channel.thread') END)` },
+  // Routine runs are found by the message that started them (which makes one message trigger at most one run), by their
+  // per-routine number, and by the state a confirmation still waits for.
+  routine_run: {
+    routine: "TEXT AS (value ->> '$.routine')",
+    number: "INTEGER AS (value ->> '$.number')",
+    message: "TEXT AS (value ->> '$.message')",
+    status: "TEXT AS (value ->> '$.status')",
+    started: "TEXT AS (value ->> '$.startedAt')",
+  },
 }
 export { SCHEMA_VERSION }
 /**
@@ -89,12 +99,18 @@ export class Store implements Repositories {
             CREATE TABLE IF NOT EXISTS effect (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, seq INTEGER NOT NULL,
               generation INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL,
               since TEXT NOT NULL, PRIMARY KEY (kind, key));
+            CREATE TABLE IF NOT EXISTS routine_run (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS routine_seq (routine TEXT PRIMARY KEY, value INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS trigger_at ON trigger(at);
             CREATE INDEX IF NOT EXISTS trigger_thread_at ON trigger_thread(thread, at);
             CREATE INDEX IF NOT EXISTS decision_thread ON decision(thread);
             CREATE INDEX IF NOT EXISTS effect_due ON effect(kind, due, seq);
           `)
           this.addColumns()
+          // One message starts one run, and one number belongs to one run of its routine; both are hard guards, because a
+          // run allocates its number before its command finishes and a retried read of the same message must not repeat it.
+          this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS routine_run_by_message ON routine_run(message);
+            CREATE UNIQUE INDEX IF NOT EXISTS routine_run_by_number ON routine_run(routine, number);`)
           if (migrating) migrateTo11(this)
           if (version !== SCHEMA_VERSION) this.set(KV.store.schema, SCHEMA_VERSION)
         })
@@ -256,6 +272,47 @@ export class Store implements Repositories {
   }
   /** Read-only queries for management views, orchestrator tools, and source polling (see `storeReads`). */
   readonly read: ReturnType<typeof storeReads>
+
+  /**
+   * Routine runs: one row per message a routine answered. A run's number is allocated per routine when the message
+   * arrives, so two runs that finish together cannot be given the same number; `message` is unique, so a message read
+   * again after a restart starts no second run and runs no command twice.
+   */
+  readonly routines = {
+    /**
+     * Records a run for the message it names, allocating the next number of its routine in the same transaction.
+     * @param record The run without its number.
+     * @returns The recorded run with its number, or `undefined` when that message already started one.
+     */
+    start: (record: Omit<RoutineRun, 'number'>): RoutineRun | undefined => this.atomic(() => {
+      if (this.db.prepare('SELECT 1 FROM routine_run WHERE message = ?').get(record.message)) return undefined
+      this.db.prepare('INSERT INTO routine_seq (routine, value) VALUES (?, 0) ON CONFLICT(routine) DO NOTHING').run(record.routine)
+      this.db.prepare('UPDATE routine_seq SET value = value + 1 WHERE routine = ?').run(record.routine)
+      const number = Number(this.db.prepare('SELECT value FROM routine_seq WHERE routine = ?').get(record.routine)?.value ?? 0)
+      const run: RoutineRun = { ...record, number }
+      // A plain insert: the unique indexes are guards, so a contradiction fails here instead of overwriting a run.
+      this.db.prepare('INSERT INTO routine_run (id, value) VALUES (?, ?)').run(run.id, JSON.stringify(run))
+      return run
+    }),
+    get: (id: string): RoutineRun | undefined => this.values<RoutineRun>('SELECT value FROM routine_run WHERE id = ?', id)[0],
+    /** Writes a run's current state; every state change goes through its owner, which rereads it first. */
+    save: (run: RoutineRun): void => { this.db.prepare('UPDATE routine_run SET value = ? WHERE id = ?').run(JSON.stringify(run), run.id) },
+    /**
+     * Takes a run out of `pending` so exactly one confirmation runs its command.
+     * @param run The claimed record, whose status is the one it keeps while its command runs.
+     * @returns Whether the run was still pending; `false` means another confirmation took it, or it already changed.
+     */
+    claim: (run: RoutineRun): boolean => Number(this.db.prepare(
+      "UPDATE routine_run SET value = ? WHERE id = ? AND value ->> '$.status' = 'pending'").run(JSON.stringify(run), run.id).changes) > 0,
+    /** Newest first. */
+    recent: (limit = 20): RoutineRun[] => this.values('SELECT value FROM routine_run ORDER BY rowid DESC LIMIT ?', limit),
+    /** Runs waiting for a person's confirmation in `conversation` (the one the report went to), newest first. */
+    pending: (conversation: string, limit = 50): RoutineRun[] => this.values(`SELECT value FROM routine_run
+      WHERE status = 'pending' AND value ->> '$.report' = ? ORDER BY rowid DESC LIMIT ?`, conversation, limit),
+    /** Runs of one number reported into `conversation`, newest first, whatever their status. */
+    numbered: (conversation: string, number: number, limit = 20): RoutineRun[] => this.values(`SELECT value FROM routine_run
+      WHERE number = ? AND value ->> '$.report' = ? ORDER BY rowid DESC LIMIT ?`, number, conversation, limit),
+  }
 
   /** Delivery status of a queued message; receipts are retained permanently so message IDs are idempotent. */
   replyStatus(id: string): ReplyStatus | undefined { return this.receipts.get(id)?.status }

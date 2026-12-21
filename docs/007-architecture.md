@@ -38,6 +38,7 @@ Shutdown cancels turns, waits for passes, effects and agents, restores the proce
 | --- | --- | --- |
 | Setup | `src/app/setup.ts` | Resolves the repository and the accounts by probing their CLIs the way worker shells run them, writes and applies the workers' environment and command shims, and keeps the setup problems; Settings checks a changed account through it, and restarts through it, which runs setup again |
 | Passes | `src/app/passes.ts` | One pass at a time, every two seconds and whenever a command asks: the due effects, then `Engine.evaluateDue`; a Source's Trigger reaches the Engine through it |
+| Routines | `src/app/routines.ts` | `executor.routines`: a matching message runs its rule's command and is reported into its conversation instead of becoming a request for work, with a per-rule run number and an optional confirmation that runs a second command; `Runtime.receive` gates every Trigger through it before the Engine |
 | Outbox | `src/app/outbox.ts` | The Engine's `Outbox` port, and the only writer of the receipts: `send` keeps a message's receipt and queues its `reply` effect in one transaction, and the effect's handler sends it through `SourceRegistry.send`; a message waits while its Source is off, is dropped when the conversation is gone or not listened to, and settles as failed when a permanent refusal ends delivery, which deletes its effect instead of retrying |
 | Notices | `src/app/notices.ts` | Converts domain events and worker activity into main-Session messages. `eventNotice` handles domain notices; `reportRelay` forwards questions immediately, keeps ordinary progress on its Ticket, and relays other reports; `followupRelay` names the Tickets that own a human follow-up. Relays arriving during a turn are delivered together at its next step through the DeepSeek Harness inbox |
 
@@ -327,6 +328,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
+| `src/app/routines.ts` | The automation rules of `executor.routines`: `Routines` matches a person's message against the rules and runs its command through `/bin/sh -c` in the background, records the run under a per-rule number, reports it into the configured conversation, and answers a confirmation with the rule's second command; `routineGate` is the one gate a Source's Trigger passes before the Engine |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
@@ -477,6 +479,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/migration.spec.ts` | The schema 11 migration: every stored record in its current shape, and the refusal of older schemas |
 | `tests/store.spec.ts` | Repositories and their working sets, in SQLite as in memory, the kv area, with every key of `KV` spelled only in `src/kv.ts` and the migration, settings history and queries |
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
+| `tests/routines.spec.ts` | Routine rules: which messages each answers and which it leaves to the Policy, the refusals of an uncompilable pattern or an out-of-range timeout, one run per message after a reread, a command that succeeded, failed, timed out or printed nothing with the report and system problem each produces, output cut to one message's words, per-rule numbering settled before a command ends, the three shapes of a confirmation and the refusal of a bare word while several runs wait, an expired or already confirmed number, and a matching message that opens no Ticket on a running Runtime |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
@@ -505,6 +508,8 @@ One SQLite file, `<stateDir>/orchestrator.sqlite`, which only the Store opens.
 | `decision` | Decisions, by Thread | Engine |
 | `effect` | The effect queue: per kind and key, the payload, its order, failed attempts with the last error, and when it is due | Effects; the schema 11 migration queues what earlier versions kept for the main Session |
 | `outbox` | The receipt of each message for a Channel, by id, with the Ticket it is for and its `status`, `pending`, `sent`, `dropped` or `failed`, kept so an id is never queued twice; `deliveredBy` names the identity that sent it; for a dropped message, when and why, as the generated column `dropped`, its time, and a reason code; a failed message keeps its `failure`, with the actionable reason, the trace and any fallback error. A message that waits has a `reply` effect, which holds its attempts | The Outbox |
+| `routine_run` | One automation rule run: the rule and its name, the report number `#N` people quote, the message that started it, the conversation it was written in and the one its report went to, the status (`running`, `succeeded`, `failed`, `pending`, `confirmed`, `expired`), its times, the command's outcome with its output summary, the deadline a confirmation is accepted until, and the confirmation with the command it ran. `message` is unique, so a message read again starts no second run and runs no command twice, and `routine`+`number` is unique, so one number belongs to one run of its rule | `Routines` |
+| `routine_seq` | The newest number allocated per rule, so `#N` grows by one within a rule and is never reused, even when two runs finish together: the number is allocated when the message arrives, before its command runs | `Routines` |
 | `kv` | Every other record, by key | The part that names it |
 
 A generated column is computed from its row's JSON and is empty outside its set, and each has an index over its set, so a pass reads only active work. A database that predates a column gets it when the Store opens it.
