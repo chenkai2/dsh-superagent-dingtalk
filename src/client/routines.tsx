@@ -7,7 +7,7 @@ import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { Field, Fields, numberOf, useSettings } from './settings-kit.tsx'
 import type { T } from './text.ts'
 import { Hint, Section, When } from './widgets.tsx'
-import { routinePatternProblem } from '../infra/text.ts'
+import { routinePatternProblem } from '../routine-pattern.ts'
 import { LIMITS } from '../limits.ts'
 
 /**

@@ -306,8 +306,14 @@ export class Store implements Repositories {
       "UPDATE routine_run SET value = ? WHERE id = ? AND value ->> '$.status' = 'pending'").run(JSON.stringify(run), run.id).changes) > 0,
     /** Newest first. */
     recent: (limit = 20): RoutineRun[] => this.values('SELECT value FROM routine_run ORDER BY rowid DESC LIMIT ?', limit),
-    /** Runs a previous process left `running`: no process owns their commands, so a start converges them into failures. */
-    unfinished: (): RoutineRun[] => this.values("SELECT value FROM routine_run WHERE value ->> '$.status' = 'running' ORDER BY rowid"),
+    /**
+     * Runs no process is finishing any more: one a process left `running`, and one whose confirmation it claimed (`confirmed`)
+     * but never recorded an outcome for. A `pending` run is not here: a person may still confirm it.
+     */
+    unfinished: (): RoutineRun[] => this.values(`SELECT value FROM routine_run
+      WHERE value ->> '$.status' = 'running'
+         OR (value ->> '$.status' = 'confirmed' AND value ->> '$.confirmed.outcome' IS NULL)
+      ORDER BY rowid`),
     /** Runs waiting for a person's confirmation in `conversation` (the one the report went to), newest first. */
     pending: (conversation: string, limit = 50): RoutineRun[] => this.values(`SELECT value FROM routine_run
       WHERE status = 'pending' AND value ->> '$.report' = ? ORDER BY rowid DESC LIMIT ?`, conversation, limit),

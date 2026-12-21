@@ -38,7 +38,13 @@ beforeEach(() => {
   abort = new AbortController()
   warn.mockClear()
 })
-afterEach(() => { abort.abort(); store.close(); rmSync(directory, { recursive: true, force: true }) })
+afterEach(() => {
+  abort.abort()
+  vi.useRealTimers()
+  // A case that proves shutdown writes nothing closes the Store itself.
+  try { store.close() } catch { /* The Store was already closed by that case. */ }
+  rmSync(directory, { recursive: true, force: true })
+})
 
 /** A rule as one test writes it: the settings fill every value it leaves out. */
 type RuleInput = Partial<z.input<typeof RoutineSchema>>
@@ -132,8 +138,13 @@ it('refuses a pattern that could backtrack exponentially, keeps an ordinary one,
   for (const pattern of ['(a+)+$', '(a*)*', '(?:x+)+', '((ab)+)+']) {
     expect(() => rule({ when: { group: GROUP, matches: pattern } })).toThrow(/backtrack exponentially/)
   }
-  // An optional group, a character class holding quantifier characters and an escaped quantifier stay ordinary expressions.
-  for (const pattern of ['^报备', '(a+)?$', '[+*?]+', '\\(a\\+\\)\\+', '^(报备|预警)']) {
+  // A repeated alternation is the other exponential shape: every branch is tried at every position.
+  for (const pattern of ['(a|a)+$', '(ab|cd)*', '((a)|b)+', '^(x|xy)+$']) {
+    expect(() => rule({ when: { group: GROUP, matches: pattern } })).toThrow(/quantifier or an alternation/)
+  }
+  // An optional group, an alternation no quantifier wraps, a character class holding quantifier characters and an escaped
+  // quantifier stay ordinary expressions.
+  for (const pattern of ['^报备', '(a+)?$', '(a|b)?$', '[+*?]+', '\\(a\\+\\)\\+', '^(报备|预警)']) {
     expect(() => rule({ when: { group: GROUP, matches: pattern } })).not.toThrow()
   }
   expect(() => rule({ when: { group: GROUP, matches: `^${'a'.repeat(201)}` } })).toThrow(/at most 200 characters/)
@@ -187,6 +198,25 @@ it('converges a run a previous process left running, and never runs its message 
   expect(() => readFileSync(file, 'utf8')).toThrow()
 })
 
+it('converges a confirmation a previous process claimed but never finished, and leaves a waiting run waiting', async () => {
+  const claimed = store.routines.start({ id: 'claimed', routine: 'report', routineName: '报备', message: 'dingtalk:m1',
+    source: 'dingtalk', group: GROUP, report: REPORT, status: 'pending', startedAt: '2026-03-01T00:00:00.000Z',
+    expiresAt: '2026-03-02T00:00:00.000Z' })!
+  // `accept` recorded the claim and then the process ended before the confirmation command reported an outcome.
+  store.routines.save({ ...claimed, status: 'confirmed', confirmed: { at: '2026-03-01T00:05:00.000Z', by: 'staff-1' } })
+  const waiting = store.routines.start({ id: 'waiting', routine: 'report', routineName: '报备', message: 'dingtalk:m2',
+    source: 'dingtalk', group: GROUP, report: REPORT, status: 'pending', startedAt: '2026-03-01T00:06:00.000Z',
+    expiresAt: '2026-03-02T00:06:00.000Z' })!
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  expect(runner.converge()).toBe(1)
+  // The panel would otherwise read a write that never finished as confirmed.
+  expect(store.routines.get('claimed')).toMatchObject({ status: 'failed',
+    outcome: { error: expect.stringContaining('确认命令没有跑完') } })
+  expect(board.all.routines).toMatchObject({ state: 'error' })
+  // A run still waiting for its person is not converged: they may confirm it.
+  expect(store.routines.get(waiting.id)!.status).toBe('pending')
+})
+
 it('reports a non-zero exit as failed and records it as a system problem', async () => {
   const runner = routines([rule({ run: { command: "printf 'token 过期' >&2; exit 3", stdin: 'none' } })])
   expect(runner.handle(trigger())).toBe(true)
@@ -238,9 +268,14 @@ it('stops a command its shutdown aborted, and records the run as failed instead 
 
 it('gives a command a minimal environment, so a report cannot echo a credential', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'sk-not-for-a-group')
-  // Only what a shell needs to find its tools and read its locale; the process's own settings stay out of the command.
-  expect(Object.keys(routineEnvironment({ PATH: '/bin', HOME: '/home/me', LANG: 'en_US.UTF-8', TZ: 'UTC',
-    DEEPSEEK_API_KEY: 'sk', SHELL: '/bin/zsh', TMPDIR: '/tmp' }))).toEqual(['PATH', 'HOME', 'LANG', 'TZ'])
+  // What a shell needs to find its tools, write temporary files, read its locale and reach a proxy; the process's own
+  // settings stay out of the command.
+  expect(Object.keys(routineEnvironment({ PATH: '/bin', HOME: '/home/me', LANG: 'en_US.UTF-8', TZ: 'UTC', TMPDIR: '/tmp',
+    USER: 'me', HTTP_PROXY: 'http://proxy.test:3128', HTTPS_PROXY: 'http://proxy.test:3128', NO_PROXY: '.test',
+    http_proxy: 'http://proxy.test:3128', https_proxy: 'http://proxy.test:3128', no_proxy: '.test',
+    DEEPSEEK_API_KEY: 'sk', SHELL: '/bin/zsh', EDITOR: 'vim' })))
+    .toEqual(['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR', 'USER', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+      'http_proxy', 'https_proxy', 'no_proxy'])
   const runner = routines([rule({ run: { command: 'printf "%s|%s" "$DEEPSEEK_API_KEY" "$HOME"', stdin: 'none' } })])
   expect(runner.handle(trigger())).toBe(true)
   await runner.stop()
@@ -249,6 +284,54 @@ it('gives a command a minimal environment, so a report cannot echo a credential'
   expect(summary).toContain(process.env.HOME ?? '/')
   vi.unstubAllEnvs()
 })
+
+it('disables a rule whose match backs up, and runs nothing for it afterwards', async () => {
+  const file = join(directory, 'slow.txt')
+  // Six repeated `a*` before a failing `b` pass the save-time checks, and take about a second on this input.
+  const pattern = `${'a*'.repeat(6)}b`
+  expect(() => rule({ when: { group: GROUP, matches: pattern } })).not.toThrow()
+  const runner = routines([rule({ when: { group: GROUP, matches: pattern },
+    run: { command: `printf x >> '${file}'; printf ok`, stdin: 'none' } })])
+  const started = Date.now()
+  // The message is not the rule's: its match could not be trusted, and it reaches the Engine like any other.
+  expect(runner.handle(trigger({ text: 'a'.repeat(40) }))).toBe(false)
+  expect(Date.now() - started).toBeGreaterThan(100)
+  expect(board.all.routines).toMatchObject({ state: 'error' })
+  expect(board.all.routines!.detail).toContain('已被停用')
+  // The rule is out for the rest of the process: a message it would match runs nothing.
+  expect(runner.handle(trigger({ id: 'dingtalk:m2', meta: { conversationId: GROUP, messageId: 'm2' } }))).toBe(false)
+  await runner.stop()
+  expect(store.routines.recent()).toEqual([])
+  expect(() => readFileSync(file, 'utf8')).toThrow()
+}, 20_000)
+
+it('writes nothing after shutdown gave up on a command, so a late end cannot reject', async () => {
+  const runner = routines([rule({ run: { command: 'sleep 20 | cat', stdin: 'none', timeoutSeconds: 900 } })])
+  expect(runner.handle(trigger())).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  // Only the shutdown deadline has to expire: the command itself outlives it.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const stopped = runner.stop()
+  vi.advanceTimersByTime(10_000)
+  await stopped
+  expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { error: expect.stringContaining('没有跑完') } }])
+  // The Store closes as the Runtime closes it, and only then does the command it gave up on end.
+  const save = vi.spyOn(store.routines, 'save')
+  store.db.close()
+  const rejections: unknown[] = []
+  const collect = (reason: unknown): void => { rejections.push(reason) }
+  process.on('unhandledRejection', collect)
+  try {
+    abort.abort()
+    vi.useRealTimers()
+    await new Promise(resolve => setTimeout(resolve, 500))
+  } finally {
+    process.off('unhandledRejection', collect)
+  }
+  // Its run is already recorded as failed, so the late end neither writes nor reports.
+  expect(save).not.toHaveBeenCalled()
+  expect(rejections).toEqual([])
+}, 20_000)
 
 it('feeds the message to a command that asks for it', async () => {
   const runner = routines([rule({ run: { command: 'cat', stdin: 'message' } })])
@@ -329,6 +412,27 @@ it('names the initiator by ID when the run recorded no display name', async () =
   expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
   await runner.stop()
   expect(messages.at(-1)!.text).toBe('只有发起人 staff-1 可以确认 #1；这条仍在等待，请发起人回复「确认 #1」。')
+  expect(store.routines.recent()[0]!.status).toBe('pending')
+})
+
+it('answers one person\'s repeated refusal once per window, and logs every attempt', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const before = messages.length
+  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages).toHaveLength(before + 1)
+  // A retry inside the window is logged, and nothing reaches the group.
+  expect(runner.handle(confirmation('确认 #1', 'm3', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages).toHaveLength(before + 1)
+  expect(warn).toHaveBeenCalledTimes(2)
+  // Past the window the answer goes out again, and the run still waits.
+  clock += 61_000
+  expect(runner.handle(confirmation('确认 #1', 'm4', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages).toHaveLength(before + 2)
   expect(store.routines.recent()[0]!.status).toBe('pending')
 })
 
@@ -513,6 +617,25 @@ it('shows a failed confirmation through the endpoint the panel reads', async () 
   const first = Array.isArray(body) ? body[0] as { state?: string; error?: string } | undefined : undefined
   expect(first).toMatchObject({ state: 'failed' })
   expect(first!.error).toContain('退出码 4')
+})
+
+it('converges a confirmation a restart claimed but never finished, and the panel reads it as failed', async () => {
+  h = await startRuntime(seeded => {
+    const claimed = seeded.routines.start({ id: 'claimed', routine: 'report', routineName: '报备', message: 'dingtalk:old',
+      source: 'dingtalk', group: CHAT, report: CHAT, status: 'pending', startedAt: '2026-03-01T00:00:00.000Z',
+      expiresAt: '2026-03-02T00:00:00.000Z' })!
+    seeded.routines.save({ ...claimed, status: 'confirmed', confirmed: { at: '2026-03-01T00:05:00.000Z', by: 'ou_alice' } })
+    seeded.routines.start({ id: 'waiting', routine: 'report', routineName: '报备', message: 'dingtalk:waiting',
+      source: 'dingtalk', group: CHAT, report: CHAT, status: 'pending', startedAt: '2026-03-01T00:06:00.000Z',
+      expiresAt: '2026-03-02T00:06:00.000Z' })
+  })
+  expect(h.runtime.store.routines.get('claimed')).toMatchObject({ status: 'failed' })
+  // A run still waiting for its person survives the restart and stays confirmable.
+  expect(h.runtime.store.routines.get('waiting')!.status).toBe('pending')
+  const { body } = await h.api('GET', 'routines/runs')
+  const claimed = Array.isArray(body) ? body.find(run => (run as { id?: string }).id === 'claimed') as { state?: string; error?: string } | undefined : undefined
+  expect(claimed).toMatchObject({ state: 'failed' })
+  expect(claimed!.error).toContain('确认命令没有跑完')
 })
 
 it('projects a stored run into the panel shape, renaming status to state', () => {

@@ -91,13 +91,23 @@ const MAX_OUTPUT = 64 * 1024
 const KILL_GRACE_MS = 2_000
 /** How long shutdown waits for the commands it aborted before it records the runs it still owns as failed and returns. */
 const STOP_TIMEOUT_MS = 10_000
+/** How long one message's match may take before its rule is disabled: a slow expression blocks every Source on this thread. */
+const SLOW_MATCH_MS = 100
+/** How long one person's refusal of another's confirmation is answered once, so a group cannot be flooded by retries. */
+const REFUSAL_REPLY_MS = 60_000
 /** How the shutdown of this orchestrator reads as a command's outcome. */
 const STOPPED = '命令没有跑完：orchestrator 已停止'
 /** How a run a previous process left `running` reads, and one this process gave up waiting for. */
 const INTERRUPTED = 'orchestrator 重启或停止，命令没有跑完'
+/** How a confirmation a previous process claimed but never finished reads: the write it started has no outcome. */
+const CONFIRM_INTERRUPTED = '确认命令没有跑完：orchestrator 重启或停止'
 const nowIso = (ms: number): string => new Date(ms).toISOString()
-/** The variables a routine command inherits: enough to find its tools and read its locale, and no credential of this process. */
-const COMMAND_ENVIRONMENT = ['PATH', 'HOME', 'LANG', 'TZ'] as const
+/**
+ * The variables a routine command inherits: enough to find its tools, write temporary files, read its locale and reach a
+ * proxy, and no credential of this process. A command that needs one reads it from a file.
+ */
+const COMMAND_ENVIRONMENT = ['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR', 'USER',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'] as const
 
 /**
  * The environment a routine command runs in. A report is posted into a group, so a command must not be able to echo this
@@ -236,14 +246,6 @@ function senderIs(trigger: Trigger, sender: string): boolean {
   return senderIds(trigger).some(id => sameName(id, sender))
 }
 
-/** Whether a message belongs to a rule: its conversation, optionally its sender, and its text. */
-function matches(routine: Routine, trigger: Trigger, conversation: string, text: string, pattern: (source: string) => RegExp): boolean {
-  if (routine.when.group !== conversation) return false
-  if (routine.when.sender && !senderIs(trigger, routine.when.sender)) return false
-  // The pattern is validated when the settings are saved, so it compiles here.
-  return routine.when.matches ? pattern(routine.when.matches).test(text) : true
-}
-
 /** A person's confirmation, as the rule's words read it: the number it quotes, and the rule it names when it names one. */
 interface ConfirmAttempt { number?: number; routine?: Routine }
 
@@ -293,6 +295,12 @@ export class Routines {
   private readonly running = new Map<string, Promise<void>>()
   /** Each rule's compiled match pattern, reused for every message: a rule is matched on every message a Source reads. */
   private readonly patterns = new Map<string, RegExp>()
+  /** Rules this process stopped matching: one slow match would otherwise block every Source on every message. */
+  private readonly disabled = new Set<string>()
+  /** When each `(run, person)` refusal was last answered, so repeated attempts by one person are logged but not posted. */
+  private readonly refusedAt = new Map<string, number>()
+  /** Set once shutdown stopped waiting for a command: nothing may write to the Store or the health board after that. */
+  private closing = false
   constructor(private readonly host: RoutineHost) {}
 
   /**
@@ -304,7 +312,7 @@ export class Routines {
     if (this.host.lifetime.aborted) return false
     // A routine answers a person. A bot's message, or the agent's own report read back, would otherwise let a rule answer itself.
     if (!trigger.human) return false
-    const rules = this.host.rules().filter(rule => rule.enabled)
+    const rules = this.host.rules().filter(rule => rule.enabled && !this.disabled.has(rule.id))
     if (!rules.length) return false
     const conversation = conversationOf(trigger)
     const text = trigger.text.replace(/\s+/g, ' ').trim()
@@ -316,26 +324,29 @@ export class Routines {
       && (rule.report.to === conversation || pending.some(run => run.routine === rule.id)))
     const attempt = confirmable.length ? confirmAttempt(confirmable, text) : undefined
     if (attempt) { this.confirm(trigger, attempt, conversation, pending); return true }
-    const routine = rules.find(rule => matches(rule, trigger, conversation, text, source => this.pattern(source)))
+    const routine = rules.find(rule => this.matches(rule, trigger, conversation, text))
     if (!routine) return false
     this.start(routine, trigger, conversation)
     return true
   }
 
   /**
-   * Converges the runs a previous process left `running`: a restarted process owns none of their commands. Their messages
-   * stay recorded, so a Source that rereads one still starts no second run and runs no command twice.
+   * Converges the runs a previous process left unfinished: one it started but never ended, and one whose confirmation it
+   * claimed but never ran to an outcome. A restarted process owns none of those commands, and a run left as it was would
+   * read as live or as confirmed in the panel. A run still waiting for its confirmation is left waiting: a person may
+   * confirm it. Every message stays recorded, so a Source that rereads one starts no second run.
    * @returns How many runs were converged.
    */
   converge(): number {
     const stale = this.host.store.routines.unfinished()
     let newest: RoutineRun | undefined
     for (const run of stale) {
-      newest = this.failed(run, INTERRUPTED)
+      // A confirmation's command is the one that did not finish, and its reason says so.
+      newest = this.failed(run, run.status === 'confirmed' ? CONFIRM_INTERRUPTED : INTERRUPTED)
       this.host.store.routines.save(newest)
     }
     // One health line for the restart, not one per run: a person reads the problem, not the history.
-    if (newest) this.problem(newest, `failed: ${INTERRUPTED}`)
+    if (newest) this.problem(newest, `failed: ${newest.outcome?.error ?? INTERRUPTED}`)
     return stale.length
   }
 
@@ -348,11 +359,14 @@ export class Routines {
   async stop(): Promise<void> {
     if (!this.running.size) return
     let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, STOP_TIMEOUT_MS); timer.unref() })
-    try {
-      await Promise.race([Promise.allSettled([...this.running.values()]).then(() => undefined), deadline])
-    } finally { clearTimeout(timer) }
+    const deadline = new Promise<boolean>(resolve => { timer = setTimeout(() => { resolve(false) }, STOP_TIMEOUT_MS); timer.unref() })
+    const settled = await Promise.race([Promise.allSettled([...this.running.values()]).then(() => true), deadline])
+    clearTimeout(timer)
+    if (settled) return
+    // Nothing waited for these commands any more, so their runs are recorded here. The Store closes next, and whatever
+    // the commands do afterwards must not write to it.
     for (const id of [...this.running.keys()]) this.interrupt(id)
+    this.closing = true
   }
 
   /** Records a run this process gave up waiting for as failed; its message stays recorded, so it never runs twice. */
@@ -387,6 +401,8 @@ export class Routines {
   private async execute(routine: Routine, trigger: Trigger, run: RoutineRun): Promise<void> {
     const raw = await this.command(routine.run.command, routine.run.stdin === 'message' ? trigger.text : undefined,
       routine.run.timeoutSeconds * 1000)
+    // Shutdown stopped waiting for this command and recorded its run already; the Store is closing.
+    if (this.closing) return
     const built = this.compose(raw, routine.run.timeoutSeconds, routine.confirm
       ? `回复「${routine.confirm.keyword} #${run.number}」执行下一步；${routine.confirm.ttlHours} 小时内有效。` : '',
     found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
@@ -459,6 +475,8 @@ export class Routines {
     if (!senderIds(trigger).some(id => allowed.some(entry => sameName(entry, id)))) {
       this.host.logger.warn('dsh-superagent: routine run %s (#%s) was confirmed by %s, who is not its initiator; the run still waits',
         subject.id, subject.number, trigger.actor.id)
+      // One answer per person per run per window: everyone in the group may try, and none of those replies may flood it.
+      if (this.throttled(subject, trigger)) return
       const initiator = subject.requestedName ?? subject.requestedBy?.[0]
       return answer(initiator
         ? `只有发起人 ${initiator} 可以确认 #${subject.number}；这条仍在等待，请发起人回复「确认 #${subject.number}」。`
@@ -474,6 +492,7 @@ export class Routines {
   private async perform(routine: Routine, claimed: RoutineRun, trigger: Trigger): Promise<void> {
     const raw = await this.command(routine.confirm!.command, routine.run.stdin === 'message' ? trigger.text : undefined,
       routine.run.timeoutSeconds * 1000)
+    if (this.closing) return
     const built = this.compose(raw, routine.run.timeoutSeconds, '',
       found => found.ok ? `确认 #${claimed.number} 已执行（「${routine.name}」下一步，退出码 0）`
         : `确认 #${claimed.number} 执行失败：${found.error ?? ''}`)
@@ -492,6 +511,55 @@ export class Routines {
     const compiled = new RegExp(source)
     this.patterns.set(source, compiled)
     return compiled
+  }
+
+  /**
+   * Whether this person's refusal of this run was answered inside the reply window. A repeated attempt is only logged.
+   * @param subject The run being confirmed.
+   * @param trigger The message that tried to confirm it.
+   * @returns Whether the reply is throttled, which also records this attempt.
+   */
+  private throttled(subject: RoutineRun, trigger: Trigger): boolean {
+    const key = `${subject.id}\0${trigger.actor.id}`
+    const now = this.host.now()
+    for (const [entry, at] of this.refusedAt) if (now - at >= REFUSAL_REPLY_MS) this.refusedAt.delete(entry)
+    if (this.refusedAt.has(key)) return true
+    this.refusedAt.set(key, now)
+    return false
+  }
+
+  /**
+   * Whether a message belongs to a rule: its conversation, optionally its sender, and its text.
+   *
+   * The match is timed because it runs on this thread: an expression the save-time checks let through can still backtrack on
+   * one message, and a rule that did would block every Source and every turn. Such a rule is disabled for the rest of the
+   * process, this message is treated as not its own, and the panel reads the problem.
+   * @param routine The rule to match.
+   * @param trigger The message a Source received.
+   * @param conversation The conversation the message was written in.
+   * @param text The message text, with its whitespace normalized.
+   * @returns Whether the message belongs to the rule.
+   */
+  private matches(routine: Routine, trigger: Trigger, conversation: string, text: string): boolean {
+    if (routine.when.group !== conversation) return false
+    if (routine.when.sender && !senderIs(trigger, routine.when.sender)) return false
+    const source = routine.when.matches
+    if (!source) return true
+    const started = Date.now()
+    const matched = this.pattern(source).test(text)
+    const elapsed = Date.now() - started
+    if (elapsed <= SLOW_MATCH_MS) return matched
+    this.disable(routine, elapsed)
+    return false
+  }
+
+  /** Disables one rule for this process, once, and tells the panel why: a second message must not run its command. */
+  private disable(routine: Routine, elapsed: number): void {
+    if (this.disabled.has(routine.id)) return
+    const detail = `Routine "${routine.name}" 的正则过慢（${elapsed}ms），已被停用`
+    this.disabled.add(routine.id)
+    this.host.logger.warn('dsh-superagent: %s', detail)
+    this.host.health.set({ state: 'error', at: nowIso(this.host.now()), detail })
   }
 
   /**
@@ -537,6 +605,8 @@ export class Routines {
 
   /** Reports a run as a system problem when it failed or expired, and clears it when a later one succeeded. */
   private problem(run: RoutineRun, state: string): void {
+    // Shutdown stopped waiting for this run and the board is on its way out; its failure is already recorded.
+    if (this.closing) return
     const healthy = state === 'succeeded' || state === 'confirmed'
     this.host.health.set({ state: healthy ? 'ready' : 'error', at: nowIso(this.host.now()),
       detail: `Routine "${run.routineName}" #${run.number} ${state}` })
@@ -545,10 +615,22 @@ export class Routines {
   /** Keeps one background command in view until it settles, so shutdown waits for it and a failure is not lost. */
   private track(id: string, work: Promise<void>): void {
     this.running.set(id, work)
-    const settled = work.catch(error => {
-      this.host.health.set({ state: 'error', at: nowIso(this.host.now()), detail: `A routine command failed: ${String(error).slice(0, 200)}` })
-    }).finally(() => { this.running.delete(id) })
+    const settled = work.catch(error => { this.report(error) }).finally(() => { this.running.delete(id) })
     void settled
+  }
+
+  /**
+   * Reports a command that threw, unless shutdown already recorded its run. A Store closed under a command still running
+   * makes its write fail; that failure must not surface as an unhandled rejection of the shutdown itself.
+   * @param error What the command's work threw.
+   */
+  private report(error: unknown): void {
+    if (this.closing) return
+    try {
+      this.host.health.set({ state: 'error', at: nowIso(this.host.now()), detail: `A routine command failed: ${String(error).slice(0, 200)}` })
+    } catch {
+      // The process is shutting down and nothing is left to report to; the run's own record already failed.
+    }
   }
 }
 
