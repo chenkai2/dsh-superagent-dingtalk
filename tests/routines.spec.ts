@@ -51,9 +51,10 @@ type RuleInput = Partial<z.input<typeof RoutineSchema>>
 /** A rule of the shape the settings carry, with the values one test changes. */
 const rule = (overrides: RuleInput = {}): Routine => RoutineSchema.parse({ id: 'report', name: '报备',
   when: { group: GROUP, matches: '^报备' }, run: { command: 'printf ok' }, report: { to: REPORT }, ...overrides })
-/** The rules as the settings would hold them. */
-const routines = (list: Routine[]): Routines => new Routines({ store, outbox: { send: message => { messages.push(message) } },
-  health: board.claim('routines'), rules: () => list, now: () => clock, logger: testLogger, lifetime: abort.signal })
+/** The rules as the settings would hold them; `slowMatchMs` overrides the match budget a case injects. */
+const routines = (list: Routine[], slowMatchMs?: number | (() => number)): Routines => new Routines({ store,
+  outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'), rules: () => list, now: () => clock,
+  logger: testLogger, lifetime: abort.signal }, slowMatchMs)
 /** A message in the sales group, from a person, as the DingTalk Source hands it over. */
 const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({ id: 'dingtalk:m1', source: 'dingtalk',
   threads: [{ source: 'dingtalk', id: `dingtalk:${GROUP}` }], actor: { source: 'dingtalk', id: 'staff-1' }, human: true,
@@ -251,13 +252,18 @@ it('reports an empty output as failed, because a person would have nothing to re
 })
 
 it('stops a command at its timeout and reports that instead of its output', async () => {
-  const runner = routines([rule({ run: { command: 'sleep 30', stdin: 'none', timeoutSeconds: 5 } })])
-  expect(runner.handle(trigger())).toBe(true)
-  await runner.stop()
-  expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, timedOut: true, error: '超时（超过 5 秒）' } }])
-  expect(messages[0]!.text).toContain('超时（超过 5 秒）')
-  expect(board.all.routines).toMatchObject({ state: 'error' })
-}, 60_000)
+  // The limit expires on the clock this case advances, so it neither waits five seconds nor depends on machine load.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const runner = routines([rule({ run: { command: 'sleep 30', stdin: 'none', timeoutSeconds: 5 } })])
+    expect(runner.handle(trigger())).toBe(true)
+    vi.advanceTimersByTime(5_000)
+    await runner.stop()
+    expect(store.routines.recent()).toMatchObject([{ status: 'failed', outcome: { ok: false, timedOut: true, error: '超时（超过 5 秒）' } }])
+    expect(messages[0]!.text).toContain('超时（超过 5 秒）')
+    expect(board.all.routines).toMatchObject({ state: 'error' })
+  } finally { vi.useRealTimers() }
+}, 20_000)
 
 it('kills the whole process group at a timeout, so a pipeline cannot hold its output open', async () => {
   const started = Date.now()
@@ -303,15 +309,14 @@ it('gives a command a minimal environment, so a report cannot echo a credential'
 it('disables a rule whose match backs up, and runs nothing for it afterwards', async () => {
   const file = join(directory, 'slow.txt')
   // Six repeated `a*` before a failing `b` pass the save-time checks — they are inside one group, so the top-level
-  // quantifier count does not refuse them — and take about a second on this input.
+  // quantifier count does not refuse them. The budget is injected, so the case never depends on this machine's speed:
+  // every match is over a negative one.
   const pattern = `(${'a*'.repeat(6)}b)`
   expect(() => rule({ when: { group: GROUP, matches: pattern } })).not.toThrow()
   const runner = routines([rule({ when: { group: GROUP, matches: pattern },
-    run: { command: `printf x >> '${file}'; printf ok`, stdin: 'none' } })])
-  const started = Date.now()
+    run: { command: `printf x >> '${file}'; printf ok`, stdin: 'none' } })], -1)
   // The message is not the rule's: its match could not be trusted, and it reaches the Engine like any other.
   expect(runner.handle(trigger({ text: 'a'.repeat(40) }))).toBe(false)
-  expect(Date.now() - started).toBeGreaterThan(100)
   expect(board.all.routines).toMatchObject({ state: 'error' })
   expect(board.all.routines!.detail).toContain('已被停用')
   // The rule is out for the rest of the process: a message it would match runs nothing.
@@ -323,17 +328,20 @@ it('disables a rule whose match backs up, and runs nothing for it afterwards', a
 
 it('re-enables a disabled rule when its saved expression changes', async () => {
   const file = join(directory, 'fast.txt')
-  const slow = `(${'a*'.repeat(6)}b)`
   const run = { command: `printf x >> '${file}'; printf ok`, stdin: 'none' as const }
-  let current = [rule({ when: { group: GROUP, matches: slow }, run })]
+  let current = [rule({ when: { group: GROUP, matches: '^报备' }, run })]
+  // A negative budget is over for every match and an unlimited one is over for none, so neither phase depends on the wall
+  // clock: the budget is read before each match, which is how this case changes it without rebuilding the rule set.
+  let budget = -1
   const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
-    rules: () => current, now: () => clock, logger: testLogger, lifetime: abort.signal })
-  expect(runner.handle(trigger({ text: 'a'.repeat(40) }))).toBe(false)
+    rules: () => current, now: () => clock, logger: testLogger, lifetime: abort.signal }, () => budget)
+  expect(runner.handle(trigger())).toBe(false)
   expect(board.all.routines).toMatchObject({ state: 'error' })
   // The same expression stays disabled: the next message is not even matched.
   expect(runner.handle(trigger({ id: 'dingtalk:m2', meta: { conversationId: GROUP, messageId: 'm2' } }))).toBe(false)
   // A saved expression that differs is a different match, so the rule answers again without restarting the process.
-  current = [rule({ when: { group: GROUP, matches: '^报备' }, run })]
+  current = [rule({ when: { group: GROUP, matches: '^报备：' }, run })]
+  budget = Number.POSITIVE_INFINITY
   expect(runner.handle(trigger({ id: 'dingtalk:m3', meta: { conversationId: GROUP, messageId: 'm3' } }))).toBe(true)
   await runner.stop()
   expect(readFileSync(file, 'utf8')).toBe('x')

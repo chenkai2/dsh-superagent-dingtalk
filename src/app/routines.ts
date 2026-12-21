@@ -309,7 +309,13 @@ export class Routines {
   private readonly refusedAt = new Map<string, number>()
   /** Set once shutdown stopped waiting for a command: nothing may write to the Store or the health board after that. */
   private closing = false
-  constructor(private readonly host: RoutineHost) {}
+  /**
+   * @param host What the rules read and write.
+   * @param slowMatchMs How long one message's match may take before its rule is disabled: a number, or a function read
+   *   before every match, which a case uses to change the budget between matches without rebuilding the rule set. A
+   *   negative budget treats every match as over it.
+   */
+  constructor(private readonly host: RoutineHost, private readonly slowMatchMs: number | (() => number) = SLOW_MATCH_MS) {}
 
   /**
    * Takes a message that a rule answers, or that confirms one, so the Engine never judges it as a request for work.
@@ -561,10 +567,13 @@ export class Routines {
     const started = Date.now()
     const matched = this.pattern(source).test(text)
     const elapsed = Date.now() - started
-    if (elapsed <= SLOW_MATCH_MS) return matched
+    if (elapsed <= this.matchBudget()) return matched
     this.disable(routine, elapsed)
     return false
   }
+
+  /** The match budget that holds now, read before every match so a case can change it without rebuilding the rule set. */
+  private matchBudget(): number { return typeof this.slowMatchMs === 'function' ? this.slowMatchMs() : this.slowMatchMs }
 
   /** Disables one rule for this process, once, and tells the panel why: a second message must not run its command. */
   private disable(routine: Routine, elapsed: number): void {
