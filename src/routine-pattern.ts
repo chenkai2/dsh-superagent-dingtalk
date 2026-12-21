@@ -19,11 +19,51 @@ export function routinePatternProblem(pattern: string): string | undefined {
     return 'The match may not repeat a group that holds a quantifier or an alternation, such as (a+)+ or (a|a)+: '
       + 'one message could backtrack exponentially'
   }
+  const loose = looseQuantifiers(pattern)
+  if (loose >= LOOSE_QUANTIFIERS) {
+    return `The match has ${loose} quantifiers outside any group (three or more), which can backtrack heavily on one message: `
+      + 'group the parts or anchor the text more precisely'
+  }
   return undefined
 }
 
+/** How many unbounded quantifiers outside any group one expression may hold before it is refused. */
+const LOOSE_QUANTIFIERS = 3
 /** The characters that repeat the term before them, including the start of a `{n,m}` bound. */
 const REPEATS = /[+*?{]/
+
+/**
+ * How many quantifiers repeat at the pattern's top level: `a*a*a*a*b` and its like try every split of a failing input
+ * without any group or alternation for the other checks to catch. Only unbounded repetitions count — `*`, `+` and `{m,}`
+ * repeat without limit — so a counted range such as `\d{2,4}` stays acceptable.
+ * @param pattern A pattern the other checks accept.
+ * @returns The number of unbounded quantifiers outside every group.
+ */
+function looseQuantifiers(pattern: string): number {
+  let depth = 0, inClass = false, count = 0
+  for (let at = 0; at < pattern.length; at += 1) {
+    const char = pattern[at]!
+    if (char === '\\') { at += 1; continue }
+    if (inClass) { if (char === ']') inClass = false; continue }
+    if (char === '[') { inClass = true; continue }
+    if (char === '(') {
+      depth += 1
+      // The group's own syntax: `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>`.
+      if (pattern[at + 1] === '?') at += 1
+      continue
+    }
+    if (char === ')') { if (depth > 0) depth -= 1; continue }
+    if (depth > 0) continue
+    if (char === '*' || char === '+') { count += 1; continue }
+    if (char === '{') {
+      const unbounded = /^\{\d+,\}/.exec(pattern.slice(at))
+      if (!unbounded) continue
+      count += 1
+      at += unbounded[0].length - 1
+    }
+  }
+  return count
+}
 
 /**
  * Whether `pattern` repeats a group that already repeats or branches: `(a+)+`, `(a*)*`, `(?:x+)+`, `(a|a)+`, `(ab|cd)*`,

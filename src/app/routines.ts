@@ -246,6 +246,11 @@ function senderIs(trigger: Trigger, sender: string): boolean {
   return senderIds(trigger).some(id => sameName(id, sender))
 }
 
+/** Whether no process is finishing a run any more: one left `running`, or a confirmation whose command recorded no outcome. */
+function unfinished(run: RoutineRun): boolean {
+  return run.status === 'running' || (run.status === 'confirmed' && !run.confirmed?.outcome)
+}
+
 /** A person's confirmation, as the rule's words read it: the number it quotes, and the rule it names when it names one. */
 interface ConfirmAttempt { number?: number; routine?: Routine }
 
@@ -295,8 +300,11 @@ export class Routines {
   private readonly running = new Map<string, Promise<void>>()
   /** Each rule's compiled match pattern, reused for every message: a rule is matched on every message a Source reads. */
   private readonly patterns = new Map<string, RegExp>()
-  /** Rules this process stopped matching: one slow match would otherwise block every Source on every message. */
-  private readonly disabled = new Set<string>()
+  /**
+   * Rules this process stopped matching, by rule ID, with the expression that was too slow. A saved expression that differs
+   * is a different match, so the rule is tried again without restarting the process.
+   */
+  private readonly disabled = new Map<string, string>()
   /** When each `(run, person)` refusal was last answered, so repeated attempts by one person are logged but not posted. */
   private readonly refusedAt = new Map<string, number>()
   /** Set once shutdown stopped waiting for a command: nothing may write to the Store or the health board after that. */
@@ -312,7 +320,7 @@ export class Routines {
     if (this.host.lifetime.aborted) return false
     // A routine answers a person. A bot's message, or the agent's own report read back, would otherwise let a rule answer itself.
     if (!trigger.human) return false
-    const rules = this.host.rules().filter(rule => rule.enabled && !this.disabled.has(rule.id))
+    const rules = this.host.rules().filter(rule => rule.enabled && !this.isDisabled(rule))
     if (!rules.length) return false
     const conversation = conversationOf(trigger)
     const text = trigger.text.replace(/\s+/g, ' ').trim()
@@ -341,8 +349,7 @@ export class Routines {
     const stale = this.host.store.routines.unfinished()
     let newest: RoutineRun | undefined
     for (const run of stale) {
-      // A confirmation's command is the one that did not finish, and its reason says so.
-      newest = this.failed(run, run.status === 'confirmed' ? CONFIRM_INTERRUPTED : INTERRUPTED)
+      newest = this.abandon(run)
       this.host.store.routines.save(newest)
     }
     // One health line for the restart, not one per run: a person reads the problem, not the history.
@@ -372,10 +379,16 @@ export class Routines {
   /** Records a run this process gave up waiting for as failed; its message stays recorded, so it never runs twice. */
   private interrupt(id: string): void {
     const run = this.host.store.routines.get(id)
-    if (run?.status !== 'running') return
-    const failed = this.failed(run, INTERRUPTED)
+    if (!run || !unfinished(run)) return
+    const failed = this.abandon(run)
     this.host.store.routines.save(failed)
-    this.problem(failed, `failed: ${INTERRUPTED}`)
+    this.problem(failed, `failed: ${failed.outcome?.error ?? INTERRUPTED}`)
+  }
+
+  /** A run no process is finishing, recorded as failed with the reason that fits what stopped it. */
+  private abandon(run: RoutineRun): RoutineRun {
+    // A confirmation's command is the one that did not finish, and its reason says so.
+    return this.failed(run, run.status === 'confirmed' ? CONFIRM_INTERRUPTED : INTERRUPTED)
   }
 
   /** One run as failed at `now`, keeping whatever its command had printed, with the reason a person reads. */
@@ -557,9 +570,23 @@ export class Routines {
   private disable(routine: Routine, elapsed: number): void {
     if (this.disabled.has(routine.id)) return
     const detail = `Routine "${routine.name}" 的正则过慢（${elapsed}ms），已被停用`
-    this.disabled.add(routine.id)
+    this.disabled.set(routine.id, routine.when.matches ?? '')
     this.host.logger.warn('dsh-superagent: %s', detail)
     this.host.health.set({ state: 'error', at: nowIso(this.host.now()), detail })
+  }
+
+  /**
+   * Whether this rule is still disabled for the expression it holds now. A saved expression that differs re-enables it:
+   * the slow match is not the one the rule would run, so nobody has to restart the process to fix a typo'd pattern.
+   * @param routine The rule as the settings hold it now.
+   * @returns Whether the rule is disabled for its current expression.
+   */
+  private isDisabled(routine: Routine): boolean {
+    const slow = this.disabled.get(routine.id)
+    if (slow === undefined) return false
+    if (slow === (routine.when.matches ?? '')) return true
+    this.disabled.delete(routine.id)
+    return false
   }
 
   /**

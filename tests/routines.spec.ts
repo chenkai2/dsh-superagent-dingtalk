@@ -154,6 +154,20 @@ it('refuses a pattern that could backtrack exponentially, keeps an ordinary one,
     .toThrow(/backtrack exponentially/)
 })
 
+it('refuses a pattern whose top-level quantifiers pile up, and keeps a bounded one', () => {
+  // No group and no alternation: nothing else in the checks sees `a*a*a*a*b`, which backtracks heavily on one message.
+  expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*a*b$' } })).toThrow(/quantifiers outside any group/)
+  expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*b$' } })).toThrow(/quantifiers outside any group/)
+  // A counted range repeats a bounded number of times, so it is not one of those quantifiers.
+  expect(() => rule({ when: { group: GROUP, matches: '^\\d{2,4}-\\d{2,4}$' } })).not.toThrow()
+  expect(() => rule({ when: { group: GROUP, matches: '^\\d{2,4}-\\d{2,4}-\\d{4}$' } })).not.toThrow()
+  // Two unbounded quantifiers stay acceptable, as do the shapes the other checks already cover.
+  expect(() => rule({ when: { group: GROUP, matches: '^\\s*\\w+$' } })).not.toThrow()
+  expect(() => rule({ when: { group: GROUP, matches: '^(报备|预警)' } })).not.toThrow()
+  // `{m,}` has no upper bound, so it counts like `+`.
+  expect(() => rule({ when: { group: GROUP, matches: '^a{1,}b{1,}c{1,}d$' } })).toThrow(/quantifiers outside any group/)
+})
+
 it('answers one message once: a reread after a restart runs nothing again', async () => {
   const file = join(directory, 'runs.txt')
   const runner = routines([rule({ run: { command: `printf x >> '${file}'; printf done`, stdin: 'none' } })])
@@ -287,8 +301,9 @@ it('gives a command a minimal environment, so a report cannot echo a credential'
 
 it('disables a rule whose match backs up, and runs nothing for it afterwards', async () => {
   const file = join(directory, 'slow.txt')
-  // Six repeated `a*` before a failing `b` pass the save-time checks, and take about a second on this input.
-  const pattern = `${'a*'.repeat(6)}b`
+  // Six repeated `a*` before a failing `b` pass the save-time checks — they are inside one group, so the top-level
+  // quantifier count does not refuse them — and take about a second on this input.
+  const pattern = `(${'a*'.repeat(6)}b)`
   expect(() => rule({ when: { group: GROUP, matches: pattern } })).not.toThrow()
   const runner = routines([rule({ when: { group: GROUP, matches: pattern },
     run: { command: `printf x >> '${file}'; printf ok`, stdin: 'none' } })])
@@ -303,6 +318,25 @@ it('disables a rule whose match backs up, and runs nothing for it afterwards', a
   await runner.stop()
   expect(store.routines.recent()).toEqual([])
   expect(() => readFileSync(file, 'utf8')).toThrow()
+}, 20_000)
+
+it('re-enables a disabled rule when its saved expression changes', async () => {
+  const file = join(directory, 'fast.txt')
+  const slow = `(${'a*'.repeat(6)}b)`
+  const run = { command: `printf x >> '${file}'; printf ok`, stdin: 'none' as const }
+  let current = [rule({ when: { group: GROUP, matches: slow }, run })]
+  const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
+    rules: () => current, now: () => clock, logger: testLogger, lifetime: abort.signal })
+  expect(runner.handle(trigger({ text: 'a'.repeat(40) }))).toBe(false)
+  expect(board.all.routines).toMatchObject({ state: 'error' })
+  // The same expression stays disabled: the next message is not even matched.
+  expect(runner.handle(trigger({ id: 'dingtalk:m2', meta: { conversationId: GROUP, messageId: 'm2' } }))).toBe(false)
+  // A saved expression that differs is a different match, so the rule answers again without restarting the process.
+  current = [rule({ when: { group: GROUP, matches: '^报备' }, run })]
+  expect(runner.handle(trigger({ id: 'dingtalk:m3', meta: { conversationId: GROUP, messageId: 'm3' } }))).toBe(true)
+  await runner.stop()
+  expect(readFileSync(file, 'utf8')).toBe('x')
+  expect(store.routines.recent()).toHaveLength(1)
 }, 20_000)
 
 it('writes nothing after shutdown gave up on a command, so a late end cannot reject', async () => {
@@ -331,6 +365,28 @@ it('writes nothing after shutdown gave up on a command, so a late end cannot rej
   // Its run is already recorded as failed, so the late end neither writes nor reports.
   expect(save).not.toHaveBeenCalled()
   expect(rejections).toEqual([])
+}, 20_000)
+
+it('converges a confirmation that outlived the shutdown wait, instead of leaving it confirmed without a result', async () => {
+  const runner = routines([rule({ run: { command: 'printf ready', stdin: 'none' }, confirm: { command: 'sleep 20 | cat' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('pending')
+  // The claim records the confirmation; its command then outlives the shutdown wait.
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const stopped = runner.stop()
+  vi.advanceTimersByTime(10_000)
+  await stopped
+  const run = store.routines.recent()[0]!
+  expect(run).toMatchObject({ status: 'failed', confirmed: { by: 'staff-1' } })
+  expect(run.outcome?.error).toContain('确认命令没有跑完')
+  // The panel's projection reads that run as failed with the reason, not as a confirmation without a result.
+  expect(routineRunViews([run], clock)[0]).toMatchObject({ state: 'failed' })
+  expect(routineRunViews([run], clock)[0]!.error).toContain('确认命令没有跑完')
+  abort.abort()
+  vi.useRealTimers()
 }, 20_000)
 
 it('feeds the message to a command that asks for it', async () => {
@@ -526,6 +582,22 @@ it('confirms a waiting run after the rule\'s report group changed', async () => 
   expect(runner.handle(confirmation('确认 #1'))).toBe(true)
   await runner.stop()
   expect(store.routines.recent()[0]!.status).toBe('confirmed')
+})
+
+it('runs one confirmation when two arrive at once, and answers the other as already confirmed', async () => {
+  const file = join(directory, 'merged.txt')
+  const runner = routines([rule({ confirm: { command: `printf x >> '${file}'; sleep 0.2; printf merged` } })])
+  runner.handle(trigger())
+  await runner.stop()
+  // Both messages are taken before either command ends: the claim decides which one runs it.
+  expect(runner.handle(confirmation('确认 #1', 'm2'))).toBe(true)
+  expect(runner.handle(confirmation('确认 #1', 'm3'))).toBe(true)
+  await runner.stop()
+  expect(readFileSync(file, 'utf8')).toBe('x')
+  expect(store.routines.recent().filter(run => run.status === 'confirmed')).toHaveLength(1)
+  expect(messages.map(message => message.text)).toEqual(expect.arrayContaining([
+    expect.stringContaining('确认 #1 未执行：这条已经确认过了。'),
+    expect.stringContaining('确认 #1 已执行')]))
 })
 
 it('refuses a number no run waits for', async () => {
