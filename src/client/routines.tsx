@@ -8,16 +8,13 @@ import { Field, Fields, numberOf, useSettings } from './settings-kit.tsx'
 import { errorText, type T } from './text.ts'
 import { Hint, Section, When } from './widgets.tsx'
 
-/** One automation rule, as the Executor settings keep it under `executor.routines[]`. */
-export interface Routine {
-  id: string
-  name: string
-  enabled?: boolean | undefined
-  when: { group: string; sender?: string | undefined; matches?: string | undefined }
-  run: { command: string; stdin?: 'message' | 'none' | undefined; timeoutSeconds?: number | undefined }
-  report: { to: string }
-  confirm?: { keyword?: string | undefined; command: string; ttlHours?: number | undefined } | undefined
-}
+/**
+ * One automation rule, as the Executor settings keep it under `executor.routines[]`.
+ *
+ * This is the settings' own type rather than a hand-written twin: the block the page saves back must be exactly the
+ * shape the server serves, and two declarations of it drift into incompatible intersections.
+ */
+export type Routine = Settings['executor']['routines'][number]
 /** One recorded run of a rule, as `GET routines/runs` reports it. An unrecognized state reads as its own code. */
 export interface RoutineRun {
   id: string
@@ -29,15 +26,15 @@ export interface RoutineRun {
   error?: string | undefined
 }
 /** The Executor block these cards edit: the rest of the block is saved back unchanged. */
-type RoutineBlock = Settings['executor'] & { routines?: Routine[] | undefined }
-const routinesOf = (value: Settings['executor']): Routine[] => (value as RoutineBlock).routines ?? []
-const EMPTY_CONFIRM = { command: '' }
+type RoutineBlock = Settings['executor']
+const routinesOf = (value: Settings['executor']): Routine[] => value.routines ?? []
+const EMPTY_CONFIRM: NonNullable<Routine['confirm']> = { keyword: '确认', command: '', ttlHours: 24 }
 let created = 0
 /** A rule a person just added: unnamed, so its card starts expanded and the name reads as a hint. */
 function newRoutine(): Routine {
   created += 1
   return { id: `routine-${created.toString(36)}-${Date.now().toString(36)}`, name: '', enabled: true, when: { group: '' },
-    run: { command: '', stdin: 'message' }, report: { to: '' } }
+    run: { command: '', stdin: 'message', timeoutSeconds: 120 }, report: { to: '' } }
 }
 /**
  * Why a regular expression cannot match, or `undefined` when it can or is empty.
@@ -75,7 +72,8 @@ function RoutineCard({ routine, problem, groups, expanded, onToggle, onChange,
   // without a `confirm` block instead of carrying empty strings the host would have to interpret.
   const editConfirm = (patch: Partial<NonNullable<Routine['confirm']>>) => {
     const next = { ...routine.confirm ?? EMPTY_CONFIRM, ...patch }
-    onChange({ ...routine, confirm: next.keyword || next.command || next.ttlHours ? next : undefined })
+    const filled = Boolean(next.command.trim())
+    onChange({ ...routine, confirm: filled ? next : undefined })
   }
   const options = Object.entries(groups).sort(byName)
   return <section className="dt-card dt-routine">

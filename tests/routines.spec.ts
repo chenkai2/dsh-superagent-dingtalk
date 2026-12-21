@@ -309,9 +309,9 @@ it('answers a rule\'s message without opening a ticket, while the next request s
 
 it('projects a stored run into the panel shape, renaming status to state', () => {
   // `GET routines/runs` answers the panel's shape; the stored row keeps its own column names.
-  const run = store.routines.start({ id: 'r1', routine: 'report', routineName: '报备', message: 'm1', group: GROUP,
+  const run = store.routines.start({ id: 'r1', routine: 'report', routineName: '报备', message: 'm1', source: 'dingtalk', group: GROUP,
     report: REPORT, status: 'succeeded', startedAt: new Date(clock).toISOString(),
-    outcome: { exitCode: 0, timedOut: false, summary: 'ok' } })!
+    outcome: { ok: true, exitCode: 0, timedOut: false, summary: 'ok' } })!
   const [view] = routineRunViews(store.routines.recent(20))
   expect(view).toMatchObject({ id: run.id, routine: '报备', state: 'succeeded', summary: 'ok' })
   expect((view as { startedAt: string }).startedAt).toBe(run.startedAt)
