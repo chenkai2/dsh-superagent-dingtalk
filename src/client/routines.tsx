@@ -48,7 +48,7 @@ export function matchesProblem(pattern: string | undefined): string | undefined 
   return routinePatternProblem(pattern)
 }
 const RUN_TONES: Readonly<Record<string, TagTone>> = { running: 'info', succeeded: 'success', failed: 'danger',
-  pending: 'warning', confirmed: 'success', expired: 'neutral', refused: 'danger' }
+  pending: 'warning', confirmed: 'success', expired: 'neutral' }
 /** Word a run's state, leaving a state a newer host records as the code it is. */
 function runLabel(t: T, state: string): string {
   switch (state) {
@@ -58,7 +58,6 @@ function runLabel(t: T, state: string): string {
     case 'pending': return t('automationRun.pending')
     case 'confirmed': return t('automationRun.confirmed')
     case 'expired': return t('automationRun.expired')
-    case 'refused': return t('automationRun.refused')
     default: return state
   }
 }

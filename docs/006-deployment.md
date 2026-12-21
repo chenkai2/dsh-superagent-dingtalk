@@ -220,7 +220,7 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 | `POST setup/check` | Runs setup again by restarting dsh-superagent: `restarting: true`. Refused when setup has nothing to fix |
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |
 | `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
-| `GET routines/runs` | The newest 20 routine runs, newest first: `id`, `routine` (the rule's name), `state` (`running`, `succeeded`, `failed`, `pending`, `confirmed`, `expired` or `refused`), `startedAt`, `summary`, and `error` when there is one — the run's own reason, or the confirmation command's when that is the step that failed. A wait past its deadline reads `expired` here exactly as `GET state` reads it |
+| `GET routines/runs` | The newest 20 routine runs, newest first: `id`, `routine` (the rule's name), `state` (`running`, `succeeded`, `failed`, `pending`, `confirmed` or `expired`), `startedAt`, `summary`, and `error` when there is one — the run's own reason, or the confirmation command's when that is the step that failed. A wait past its deadline reads `expired` here exactly as `GET state` reads it |
 | `POST tickets/<id>/retry`, `POST tickets/<id>/stop` | Retries or stops a Ticket, as the panel does |
 
 Health entries are grouped by responsibility:

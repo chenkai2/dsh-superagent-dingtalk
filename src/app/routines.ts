@@ -4,6 +4,7 @@
  * before running its second command, quoted by the run's per-rule number.
  */
 import { spawn } from 'node:child_process'
+import type { Context } from '@deepseek-ai/cordis'
 import { key, type ChannelRef, type ReceiveResult, type Trigger } from '../core/index.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { IM_WORDS, escapeRegExp, sameName, wordCount } from '../infra/text.ts'
@@ -12,10 +13,10 @@ import type { Outbox } from './outbox.ts'
 import type { Store } from './store.ts'
 
 /**
- * How a routine run stands: its command is running or finished, then it waits for a confirmation, which ran, failed,
- * expired, or was refused from someone other than its initiator.
+ * How a routine run stands: its command is running or finished, then it waits for a confirmation, which ran, failed or
+ * expired. A confirmation from someone other than the run's initiator changes nothing, so it produces no state.
  */
-export type RoutineRunStatus = 'running' | 'succeeded' | 'failed' | 'pending' | 'confirmed' | 'expired' | 'refused'
+export type RoutineRunStatus = 'running' | 'succeeded' | 'failed' | 'pending' | 'confirmed' | 'expired'
 /** What one command of a routine produced, as the run record and the report keep it. */
 export interface RoutineOutcome {
   /** Whether the command exited zero and printed something: an empty output leaves a person nothing to read. */
@@ -276,6 +277,8 @@ export interface RoutineHost {
   readonly rules: () => readonly Routine[]
   /** The current time in milliseconds. */
   readonly now: () => number
+  /** Where a confirmation from someone other than the run's initiator is reported; the run itself keeps waiting. */
+  readonly logger: Pick<Context['logger'], 'warn'>
   /** Aborted when the orchestrator stops: a running command is killed and its run recorded as failed. */
   readonly lifetime: AbortSignal
 }
@@ -428,8 +431,6 @@ export class Routines {
     const known = this.host.store.routines.numbered(conversation, number)
     const asked = known.find(run => run.routine === attempt.routine?.id) ?? known[0]
     if (asked?.status === 'confirmed') return answer(`确认 #${number} 未执行：这条已经确认过了。`)
-    // A refusal ends the wait: the number stays refused, so nobody can confirm it later.
-    if (asked?.status === 'refused') return answer(`确认 #${number} 未执行：这条已被拒绝确认。`)
     if (asked && (asked.status === 'expired' || this.lapsed(asked))) {
       return answer(`确认 #${number} 未执行：已过期（「${asked.routineName}」的等待已结束）。`)
     }
@@ -452,13 +453,16 @@ export class Routines {
       this.problem(expired, 'expired without confirmation')
       return answer(`确认 #${subject.number} 未执行：${routine.confirm.ttlHours} 小时内没有确认，已过期。`)
     }
-    // Only the run's initiator confirms it, or an ID the rule lists beside them. A run recorded without an initiator names
-    // nobody, and confirms nothing.
+    // Only the run's initiator confirms it, or an ID the rule lists beside them. Anyone else is answered without touching
+    // the run: a refusal that ended the wait would let any member of the report group void a run its initiator still wants.
     const allowed = [...(subject.requestedBy ?? []), ...(routine.confirmers ?? [])]
     if (!senderIds(trigger).some(id => allowed.some(entry => sameName(entry, id)))) {
-      this.host.store.routines.save({ ...subject, status: 'refused' })
+      this.host.logger.warn('dsh-superagent: routine run %s (#%s) was confirmed by %s, who is not its initiator; the run still waits',
+        subject.id, subject.number, trigger.actor.id)
       const initiator = subject.requestedName ?? subject.requestedBy?.[0]
-      return answer(initiator ? `只有发起人 @${initiator} 可以确认这条。` : '只有发起人可以确认这条。')
+      return answer(initiator
+        ? `只有发起人 ${initiator} 可以确认 #${subject.number}；这条仍在等待，请发起人回复「确认 #${subject.number}」。`
+        : `只有发起人可以确认 #${subject.number}；这条仍在等待，请发起人回复「确认 #${subject.number}」。`)
     }
     const claimed: RoutineRun = { ...subject, status: 'confirmed', confirmed: { at: nowIso(this.host.now()), by: trigger.actor.id } }
     // The claim is a compare-and-set: two confirmations of one number race, and exactly one of them runs the command.

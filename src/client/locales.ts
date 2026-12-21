@@ -265,7 +265,6 @@ const TEXT = {
   'automationRun.pending': ['待确认', 'Pending'],
   'automationRun.confirmed': ['已确认', 'Confirmed'],
   'automationRun.expired': ['已过期', 'Expired'],
-  'automationRun.refused': ['确认被拒', 'Refused'],
   'sourceState.done': ['运行中', 'Running'],
   'sourceState.ongoing': ['启动中', 'Starting'],
   'sourceState.warning': ['待处理', 'Pending'],

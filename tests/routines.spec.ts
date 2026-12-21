@@ -25,6 +25,10 @@ let board: HealthBoard
 let messages: OutboundMessage[]
 let clock: number
 let abort: AbortController
+/** The logger's calls, so a test can read what a refused confirmation reported. */
+const warn = vi.fn<(format: string, ...args: unknown[]) => void>()
+/** The logger a test host gets; every call reaches `warn`, which a test reads and resets per case. */
+const testLogger = { warn: (format: string, ...args: unknown[]): void => { warn(format, ...args) } }
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'orchestrator-routines-'))
   store = new Store(join(directory, 'orchestrator.sqlite'))
@@ -32,6 +36,7 @@ beforeEach(() => {
   messages = []
   clock = Date.parse('2026-03-01T00:00:00Z')
   abort = new AbortController()
+  warn.mockClear()
 })
 afterEach(() => { abort.abort(); store.close(); rmSync(directory, { recursive: true, force: true }) })
 
@@ -42,7 +47,7 @@ const rule = (overrides: RuleInput = {}): Routine => RoutineSchema.parse({ id: '
   when: { group: GROUP, matches: '^报备' }, run: { command: 'printf ok' }, report: { to: REPORT }, ...overrides })
 /** The rules as the settings would hold them. */
 const routines = (list: Routine[]): Routines => new Routines({ store, outbox: { send: message => { messages.push(message) } },
-  health: board.claim('routines'), rules: () => list, now: () => clock, lifetime: abort.signal })
+  health: board.claim('routines'), rules: () => list, now: () => clock, logger: testLogger, lifetime: abort.signal })
 /** A message in the sales group, from a person, as the DingTalk Source hands it over. */
 const trigger = (overrides: Partial<Trigger> = {}): Trigger => ({ id: 'dingtalk:m1', source: 'dingtalk',
   threads: [{ source: 'dingtalk', id: `dingtalk:${GROUP}` }], actor: { source: 'dingtalk', id: 'staff-1' }, human: true,
@@ -95,7 +100,7 @@ it('answers only a person, in the configured conversation, from the configured s
 it('matches a sender by platform ID only, never by the name the platform shows', async () => {
   let current = [rule({ when: { group: GROUP, sender: '王云鹤', matches: '^报备' } })]
   const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
-    rules: () => current, now: () => clock, lifetime: abort.signal })
+    rules: () => current, now: () => clock, logger: testLogger, lifetime: abort.signal })
   // The message's `meta.senderName` is 王云鹤; a display name in the rule must not match it, because a person can change it.
   expect(runner.handle(trigger())).toBe(false)
   expect(runner.handle(trigger({ actor: { source: 'dingtalk', id: 'staff-7' },
@@ -295,29 +300,36 @@ it('waits for a confirmation, runs its command, and reports both steps', async (
   expect(board.all.routines).toMatchObject({ state: 'ready' })
 })
 
-it('lets only the person who started a run confirm it', async () => {
+it('refuses a confirmation from anyone but the initiator, and leaves the run waiting for them', async () => {
   const file = join(directory, 'merged.txt')
   const runner = routines([rule({ confirm: { command: `printf merged >> '${file}'; printf 合并好了` } })])
   runner.handle(trigger())
   await runner.stop()
-  // A colleague in the report group cannot confirm it, and no command runs.
+  // A colleague in the report group is refused without touching the run, and no command runs.
   expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
   await runner.stop()
-  expect(messages.at(-1)!.text).toBe('只有发起人 @王云鹤 可以确认这条。')
-  expect(store.routines.recent()[0]!.status).toBe('refused')
+  expect(messages.at(-1)!.text).toBe('只有发起人 王云鹤 可以确认 #1；这条仍在等待，请发起人回复「确认 #1」。')
+  expect(store.routines.recent()[0]).toMatchObject({ status: 'pending', number: 1 })
   expect(() => readFileSync(file, 'utf8')).toThrow()
-  // The refusal ends that run's wait: even the initiator confirming it now runs nothing.
+  // The attempt is logged, and the run is still the initiator's to confirm.
+  expect(warn).toHaveBeenCalledTimes(1)
+  expect(String(warn.mock.calls[0]![0])).toContain('not its initiator')
+  expect(warn.mock.calls[0]).toContain('staff-2')
+  // The initiator confirming afterwards still runs the command: nobody in the group can void a run.
   expect(runner.handle(confirmation('确认 #1', 'm3'))).toBe(true)
   await runner.stop()
-  expect(messages.at(-1)!.text).toBe('确认 #1 未执行：这条已被拒绝确认。')
-  expect(() => readFileSync(file, 'utf8')).toThrow()
-  // A run started without a display name quotes the ID it recorded instead.
-  runner.handle(trigger({ id: 'dingtalk:m4', meta: { conversationId: GROUP, messageId: 'm4', actorIds: ['staff-1'] } }))
+  expect(store.routines.recent()[0]).toMatchObject({ status: 'confirmed', confirmed: { by: 'staff-1' } })
+  expect(readFileSync(file, 'utf8')).toBe('merged')
+})
+
+it('names the initiator by ID when the run recorded no display name', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger({ meta: { conversationId: GROUP, messageId: 'm1', actorIds: ['staff-1'] } }))
   await runner.stop()
-  expect(runner.handle(confirmation('确认 #2', 'm5', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  expect(runner.handle(confirmation('确认 #1', 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
   await runner.stop()
-  expect(messages.at(-1)!.text).toBe('只有发起人 @staff-1 可以确认这条。')
-  expect(() => readFileSync(file, 'utf8')).toThrow()
+  expect(messages.at(-1)!.text).toBe('只有发起人 staff-1 可以确认 #1；这条仍在等待，请发起人回复「确认 #1」。')
+  expect(store.routines.recent()[0]!.status).toBe('pending')
 })
 
 it('lets an ID the rule lists confirm a run beside the person who started it', async () => {
@@ -402,7 +414,7 @@ it('records a failed confirmation command as the run\'s failure, and the panel s
 it('confirms a waiting run after the rule\'s report group changed', async () => {
   let current = [rule({ confirm: { command: 'printf merged' } })]
   const runner = new Routines({ store, outbox: { send: message => { messages.push(message) } }, health: board.claim('routines'),
-    rules: () => current, now: () => clock, lifetime: abort.signal })
+    rules: () => current, now: () => clock, logger: testLogger, lifetime: abort.signal })
   runner.handle(trigger())
   await runner.stop()
   // The rule now reports somewhere else; the run still waits in the group it reported into, and confirms there.

@@ -157,7 +157,7 @@ export class Runtime extends Service implements SourceHost {
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, logger: loggerOf(ctx), paused: () => this.paused() })
       const routines = this.routines = new Routines({ store, outbox, health: board.claim('routines', { state: 'ready', detail: 'No routine has run yet' }),
-        rules: () => store.settings().executor.routines, now: () => Date.now(), lifetime: this.lifetime })
+        rules: () => store.settings().executor.routines, now: () => Date.now(), logger: loggerOf(ctx), lifetime: this.lifetime })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
