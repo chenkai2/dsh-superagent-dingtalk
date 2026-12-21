@@ -18,6 +18,25 @@ so a version here without a link is one whose release was superseded before publ
 - `@deepseek-ai/schemastery` 提到 `3.20.0-alpha.4`、`@deepseek-ai/dsh-mcp-client` 提到 `0.3.0-alpha.1`，与 DSH 0.3.0 一致，
   避免同一进程里出现两份 schemastery。
 
+## 0.0.52 — 2026-12-22
+
+### Added
+
+- **用短 token 确认**：每次等待确认的运行有自己的标识（如 `#r3f9`），在回报消息末尾单独给出、可直接复制；
+  `#r3f9` 即确认，`#r3f9 daogou改为130` 则连同调整一起确认。旧的「确认 #N」仍可用。
+- 确认时可以把调整交给命令（`ROUTINE_CONFIRM_TEXT`），插件不解析业务语义。
+
+### Changed
+
+- **回报消息排版**：命令输出改按「标签: 值」渲染成两列表格，其余行按普通段落；计划数字单独一个可复制块；
+  不再把整段输出塞进代码块（钉钉会渲染成很难读的大框，且 `====` 会被当成标题下划线）。
+- 超长输出改为**按行截断**并在末尾标记省略，不再从行中间切断。
+- 确认执行完成的消息改称「已确认执行」，正文报「已写入」的实际值。
+
+### Fixed
+
+- 确认命令带 `--brief` 时不再报 `not allowed with argument --confirm`（两者本是互斥组）。
+- 过期/已确认/被拒绝的回复只给一句结果，不再附带可复制指令。
 ## 0.0.51 — 2026-12-21
 
 ### Added
