@@ -4,6 +4,16 @@ Authorization determines who may start work and what that work may include. This
 
 The host enforces allowed lists, rules and Mandates. Messages, comments and quoted documents are inputs to a decision; they cannot change those permissions.
 
+## The gate a message passes first
+
+A Source hands every message to `Runtime.receive`, and one check runs there before the Policy judges anything: the automation rules of `executor.routines`. A rule whose conversation, sender and pattern match takes the message, runs its command, reports the result into the conversation the rule names, and records the run under the rule's own number. That message never reaches the Engine, so it starts no Eval, no Ticket and no Assignment, and no rule can be granted or withheld authority by the Policy.
+
+The rule matches on the conversation and the message body, never on whether the message addresses the bot: a report posted in a group without mentioning the agent is exactly what these rules are for. Only a person's message is matched — a bot's message, or the agent's own report read back from the group, is left to the Policy's bot rules, so a rule can never answer itself.
+
+Everything the check does not take continues unchanged to the two paths below, which is why a rule must be narrow enough to mean what it says: a message that both asks for work and fits a rule belongs to the rule.
+
+A rule that states `confirm` runs its first command, reports what it printed, and then waits: a run stays `pending` for `ttlHours` (24 by default), and only a person's message in the report conversation that quotes the run's number — `确认 #3`, or `确认 <rule name> #3` — runs the second command. The bare word is accepted only while exactly one run waits. A number is unique within its rule and is never reused, so a confirmation can never reach a different run; past its deadline the run is `expired` and every later confirmation of it is refused without running anything.
+
 ## Two paths for a Trigger
 
 ### Eval: deciding whether to start work
