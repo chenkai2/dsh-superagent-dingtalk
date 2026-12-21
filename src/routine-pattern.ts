@@ -21,14 +21,14 @@ export function routinePatternProblem(pattern: string): string | undefined {
   }
   const loose = looseQuantifiers(pattern)
   if (loose >= LOOSE_QUANTIFIERS) {
-    return `The match has ${loose} quantifiers outside any group (three or more), which can backtrack heavily on one message: `
+    return `The match has ${loose} quantifiers outside any group (four or more), which can backtrack heavily on one message: `
       + 'group the parts or anchor the text more precisely'
   }
   return undefined
 }
 
 /** How many unbounded quantifiers outside any group one expression may hold before it is refused. */
-const LOOSE_QUANTIFIERS = 3
+const LOOSE_QUANTIFIERS = 4
 /** The characters that repeat the term before them, including the start of a `{n,m}` bound. */
 const REPEATS = /[+*?{]/
 

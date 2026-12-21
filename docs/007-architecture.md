@@ -306,7 +306,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/policy.ts` | The Policy: the settings schemas by block, the Policy version, the gate and Mandate revalidation |
 | `src/admission.ts` | The admission table's values, each cell's options and defaults, shared with the panel |
 | `src/limits.ts` | The limits of the values a person sets, which the settings schemas check and the panel's fields offer |
-| `src/routine-pattern.ts` | The bounds and validation of a routine's match pattern, shared by the settings schema, the panel and the run path: at most 200 characters, no repeated group that holds a quantifier or an alternation, and at most two unbounded quantifiers outside the groups |
+| `src/routine-pattern.ts` | The bounds and validation of a routine's match pattern, shared by the settings schema, the panel and the run path: at most 200 characters, no repeated group that holds a quantifier or an alternation, and at most three unbounded quantifiers outside the groups |
 | `src/kv.ts` | `KV`: every family of `kv` records with its key, its value's type and its owner, and the `Key` and `Family` types the Store and `SourceContext.state` take |
 | `src/navigation.ts` | Opens a DeepSeek Harness Session from the panel once the host's catalog lists it |
 | `src/core/model.ts` | The domain types, among them the typed Ticket and `MandateBasis`, with `threadKey`, `ticketOutcome`, `reached`, `followupOwners`, `settled`, `waitsForPerson`, `liveTicket`, `runningAssignment`, `latestAssignment` and `latestReport` |

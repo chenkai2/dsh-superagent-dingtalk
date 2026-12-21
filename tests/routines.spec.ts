@@ -154,18 +154,19 @@ it('refuses a pattern that could backtrack exponentially, keeps an ordinary one,
     .toThrow(/backtrack exponentially/)
 })
 
-it('refuses a pattern whose top-level quantifiers pile up, and keeps a bounded one', () => {
+it('refuses a pattern whose top-level quantifiers pile up, and keeps the ordinary ones', () => {
   // No group and no alternation: nothing else in the checks sees `a*a*a*a*b`, which backtracks heavily on one message.
   expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*a*b$' } })).toThrow(/quantifiers outside any group/)
-  expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*b$' } })).toThrow(/quantifiers outside any group/)
+  expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*a*a*a*a*a*a*a*b$' } })).toThrow(/four or more/)
+  // `{m,}` has no upper bound, so it counts like `+`: four of them are refused.
+  expect(() => rule({ when: { group: GROUP, matches: '^a{1,}b{1,}c{1,}d{1,}e$' } })).toThrow(/quantifiers outside any group/)
+  // Three stay acceptable, which is what everyday patterns use.
+  expect(() => rule({ when: { group: GROUP, matches: '^\\s*\\w+\\s*$' } })).not.toThrow()
+  expect(() => rule({ when: { group: GROUP, matches: '^a*a*a*b$' } })).not.toThrow()
   // A counted range repeats a bounded number of times, so it is not one of those quantifiers.
   expect(() => rule({ when: { group: GROUP, matches: '^\\d{2,4}-\\d{2,4}$' } })).not.toThrow()
   expect(() => rule({ when: { group: GROUP, matches: '^\\d{2,4}-\\d{2,4}-\\d{4}$' } })).not.toThrow()
-  // Two unbounded quantifiers stay acceptable, as do the shapes the other checks already cover.
-  expect(() => rule({ when: { group: GROUP, matches: '^\\s*\\w+$' } })).not.toThrow()
   expect(() => rule({ when: { group: GROUP, matches: '^(报备|预警)' } })).not.toThrow()
-  // `{m,}` has no upper bound, so it counts like `+`.
-  expect(() => rule({ when: { group: GROUP, matches: '^a{1,}b{1,}c{1,}d$' } })).toThrow(/quantifiers outside any group/)
 })
 
 it('answers one message once: a reread after a restart runs nothing again', async () => {
