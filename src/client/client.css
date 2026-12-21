@@ -423,3 +423,10 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-project-index { display: flex; flex-direction: column; gap: 8px; }
 .dt-project-index-problem { white-space: pre-wrap; }
 .dt-diff-names { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.dt-source-tabs { display: flex; flex-direction: column; gap: 16px; }
+.dt-automation-warnings ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.dt-routine-toggle { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: none; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.dt-routine-toggle:hover { color: var(--dsw-alias-label-primary); }
+.dt-routine-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dt-routine-body { display: flex; flex-direction: column; gap: 12px; }
+.dt-routine-error { margin: 0; padding: 8px 12px; border-radius: 10px; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
