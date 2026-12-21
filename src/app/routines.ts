@@ -190,27 +190,48 @@ export function shell(command: string, options: { stdin?: string | undefined; ti
   })
 }
 
+/** The prefix a command's one copyable line carries: a person copies what follows it, not the prefix itself. */
+const COPY_PREFIX = '[copy] '
+/** Full-width backticks stand in for a fence inside a body line, so only this message's own fences remain. */
+const BODY_FENCE = /```+/g
+/** A body line kept literal: `====` and `#` stay text, and three backticks cannot end a fence the report opened. */
+const unfenced = (line: string): string => line.replace(BODY_FENCE, '｀｀｀')
+
+/** One command output split into the line a person copies and the lines they read. */
+interface ReportBody {
+  /** What the `[copy] ` line said, without its prefix; `undefined` when the command printed none. */
+  copy?: string
+  /** The other lines, in order, cut to the budget. */
+  lines: string[]
+  /** Whether lines were dropped. */
+  cut: boolean
+}
+
 /**
- * Shortens output to whole lines that fit `budget` words, dropping blank lines first.
+ * Splits a command output into the line a person copies and the lines they read, dropping blank lines first.
  *
- * A report is posted as Markdown, and a line cut in the middle reads as a broken sentence — `开售:…` is the case that
- * taught this. A line that does not fit is dropped with the rest, and an ellipsis line says so.
+ * Only lines cut at a line boundary, never in the middle: a half line reads as a broken sentence, and `开售:…` is the
+ * case that taught this. The copy line is kept whole — it is the one thing a person may need to copy.
  * @param text The text, such as a command's output.
- * @param budget The words the message has left for it.
- * @returns Whole lines that fit, with one ellipsis line where something was dropped.
+ * @param budget The words the readable lines may use.
+ * @param copyable Whether a `[copy] ` line is a plan to copy here. A confirmation already wrote the values, so an old
+ *   script's copy line is ordinary text: offering it again would read as a plan still waiting for a decision.
+ * @returns The copy line, the lines that fit, and whether anything was dropped.
  */
-export function clampLines(text: string, budget: number): string {
+export function reportBody(text: string, budget: number, copyable = true): ReportBody {
   const lines = text.split('\n').map(line => line.trimEnd()).filter(line => line.trim().length > 0)
+  const copyAt = copyable ? lines.findIndex(line => line.startsWith(COPY_PREFIX)) : -1
+  const copy = copyAt < 0 ? undefined : lines[copyAt]!.slice(COPY_PREFIX.length).trim()
+  let used = copy === undefined ? 0 : wordCount(copy)
   const kept: string[] = []
-  let used = 0
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    if (index === copyAt) continue
     const words = wordCount(line)
-    if (used + words > budget) break
+    if (used + words > budget) return { ...copy === undefined ? {} : { copy }, lines: kept, cut: true }
     kept.push(line)
     used += words
   }
-  if (kept.length === lines.length) return kept.join('\n')
-  return kept.length ? `${kept.join('\n')}\n…` : '…'
+  return { ...copy === undefined ? {} : { copy }, lines: kept, cut: false }
 }
 
 /**
@@ -620,8 +641,8 @@ export class Routines {
       routine.run.timeoutSeconds * 1000, { ROUTINE_CONFIRM_TEXT: note })
     if (this.closing) return
     const built = this.compose(raw, routine.run.timeoutSeconds, note ? `按你的调整：${note}` : '',
-      found => found.ok ? `确认 #${claimed.number} 已执行（「${routine.name}」下一步，退出码 0）`
-        : `确认 #${claimed.number} 执行失败：${found.error ?? ''}`)
+      found => found.ok ? `例行任务「${routine.name}」#${claimed.number} 已确认执行（退出码 0）`
+        : `例行任务「${routine.name}」#${claimed.number} 已确认执行失败：${found.error ?? ''}`, false)
     // A confirmation that failed is the run's failure too: a panel that showed the write as confirmed would hide it.
     const done: RoutineRun = { ...claimed, status: built.ok ? 'confirmed' : 'failed',
       confirmed: { ...claimed.confirmed!, outcome: built.outcome } }
@@ -713,27 +734,34 @@ export class Routines {
    * @param head Writes the message's first line once the outcome is known.
    * @returns Whether the command succeeded, what the record keeps, and the message text.
    */
-  private compose(raw: ShellOutcome, timeoutSeconds: number, tail: string, head: (found: { ok: boolean; error?: string }) => string):
-    { ok: boolean; outcome: RoutineOutcome; text: string } {
+  private compose(raw: ShellOutcome, timeoutSeconds: number, tail: string, head: (found: { ok: boolean; error?: string }) => string,
+    copyable = true): { ok: boolean; outcome: RoutineOutcome; text: string } {
     const ok = raw.exitCode === 0 && !raw.timedOut && raw.stdout.length > 0
     const error = ok ? undefined : raw.timedOut ? `超时（超过 ${timeoutSeconds} 秒）`
       : raw.error ?? (raw.exitCode !== 0 ? `退出码 ${raw.exitCode ?? '未知'}` : '命令没有输出')
     // A failure is explained by what the command said it could not do, a success by what it printed.
     const body = ok ? raw.stdout : raw.stderr || raw.stdout
     const first = head({ ok, ...error === undefined ? {} : { error } })
-    let budget = Math.max(0, IM_WORDS - wordCount(first) - wordCount(tail) - 4)
-    let summary = clampLines(body, budget)
-    // Markdown is what the conversation renders: inside a fence a line keeps its own text, so `====` stays a rule rather
-    // than turning the line above it into a heading, and the line breaks the command printed survive.
-    const quoted = (content: string): string => content.trim().length ? `\`\`\`\n${content}\n\`\`\`` : ''
-    let text = reportText(first, quoted(summary), tail)
-    // Separators and the head's own digits can cost a word or two; shorten the summary until the whole message fits.
-    while (wordCount(text) > IM_WORDS && budget > 0) {
-      budget = Math.max(0, budget - 5)
-      summary = clampLines(body, budget)
-      text = reportText(first, quoted(summary), tail)
+    // Markdown is what the conversation renders. The one line a person may need to copy goes in a fence of its own, right
+    // below the summary; every other line goes in a quote, so its breaks and `====` rules stay literal without a wall of
+    // code. A command that prints no copy line gets no first fence at all.
+    const build = (budget: number): { text: string; summary: string } => {
+      const report = reportBody(body, budget, copyable)
+      const copy = report.copy === undefined ? '' : `\`\`\`\n${unfenced(report.copy)}\n\`\`\``
+      const quote = [...report.lines.map(line => `> ${unfenced(line)}`), ...report.cut ? ['> …'] : []].join('\n')
+      const summary = [report.copy, ...report.lines].filter((line): line is string => line !== undefined && line.length > 0)
+        .join('\n') + (report.cut ? '\n…' : '')
+      return { text: reportText(first, copy, quote, tail), summary }
     }
-    return { ok, text, outcome: { ok, exitCode: raw.exitCode, timedOut: raw.timedOut, summary, ...error === undefined ? {} : { error } } }
+    let budget = Math.max(0, IM_WORDS - wordCount(first) - wordCount(tail) - 4)
+    let built = build(budget)
+    // Separators and the head's own digits can cost a word or two; shorten the readable lines until the whole message fits.
+    while (wordCount(built.text) > IM_WORDS && budget > 0) {
+      budget = Math.max(0, budget - 5)
+      built = build(budget)
+    }
+    return { ok, text: built.text,
+      outcome: { ok, exitCode: raw.exitCode, timedOut: raw.timedOut, summary: built.summary, ...error === undefined ? {} : { error } } }
   }
 
   /** Whether a run's wait for its confirmation is over. */
@@ -784,7 +812,7 @@ export class Routines {
 }
 
 /** Joins the lines of one report, leaving out the empty ones. */
-const reportText = (head: string, summary: string, tail: string): string => [head, summary, tail].filter(line => line.length > 0).join('\n\n')
+const reportText = (...parts: string[]): string => parts.filter(part => part.length > 0).join('\n\n')
 
 /** The address a routine's result goes to: the report conversation, on the Source that received the message. */
 function reportChannel(source: string, conversation: string): ChannelRef {
