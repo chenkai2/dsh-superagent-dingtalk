@@ -306,6 +306,12 @@ export class Store implements Repositories {
       "UPDATE routine_run SET value = ? WHERE id = ? AND value ->> '$.status' = 'pending'").run(JSON.stringify(run), run.id).changes) > 0,
     /** Newest first. */
     recent: (limit = 20): RoutineRun[] => this.values('SELECT value FROM routine_run ORDER BY rowid DESC LIMIT ?', limit),
+    /** Every token any run recorded, so a new one is unique among all of them. */
+    tokens: (): string[] => this.db.prepare(`SELECT value ->> '$.token' AS token FROM routine_run
+      WHERE value ->> '$.token' IS NOT NULL`).all().map(row => String((row as { token?: unknown }).token ?? '')),
+    /** The run one token names, wherever it reported and in whatever state it is; `undefined` when no run has it. */
+    byToken: (token: string): RoutineRun | undefined =>
+      this.values<RoutineRun>("SELECT value FROM routine_run WHERE value ->> '$.token' = ?", token)[0],
     /**
      * Runs no process is finishing any more: one a process left `running`, and one whose confirmation it claimed (`confirmed`)
      * but never recorded an outcome for. A `pending` run is not here: a person may still confirm it.

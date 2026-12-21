@@ -36,8 +36,13 @@ export interface RoutineRun {
   routine: string
   /** The rule's name at the time of the run, which the reports and the records quote. */
   routineName: string
-  /** The report number people quote; unique within its rule and never reused. */
+  /** The report number people read; unique within its rule and never reused. A confirmation no longer needs it. */
   number: number
+  /**
+   * The short token a person quotes to confirm this run: `r3f9`, unique among every run of this installation. A run
+   * recorded before tokens existed has none, and its report still asks with `<keyword> #<number>`.
+   */
+  token?: string
   /** ID of the message that started the run, as the Source recorded it. */
   message: string
   /** Source kind that received the message, whose Channel carries the report. */
@@ -129,15 +134,17 @@ export function routineEnvironment(source: NodeJS.ProcessEnv = process.env): Nod
  * `stdin` and stopping the command at `timeoutMs`. Output is captured up to `MAX_OUTPUT` and then dropped, because a
  * report quotes a summary.
  * @param command The command line as the rule configured it; it is trusted configuration, run with this process's rights.
- * @param options The text for stdin (absent leaves it empty), the time limit, and the signal that stops the work.
+ * @param options The text for stdin (absent leaves it empty), the time limit, the signal that stops the work, and the
+ *   variables this one command adds to the minimal environment.
  * @returns The captured output and how the command ended.
  */
-export function shell(command: string, options: { stdin?: string | undefined; timeoutMs: number; signal: AbortSignal }):
+export function shell(command: string, options: { stdin?: string | undefined; timeoutMs: number; signal: AbortSignal; env?: NodeJS.ProcessEnv }):
   Promise<ShellOutcome> {
   return new Promise(resolve => {
     // A process group of its own: a timeout or a shutdown then stops the command's children too. Killing the shell alone
     // leaves a pipeline's `sleep` holding the output pipes, so `close` waits for it instead of for the timeout.
-    const child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', 'pipe', 'pipe'], env: routineEnvironment(), detached: true })
+    const child = spawn('/bin/sh', ['-c', command],
+      { stdio: ['pipe', 'pipe', 'pipe'], env: { ...routineEnvironment(), ...options.env }, detached: true })
     let stdout = '', stderr = '', timedOut = false, stopped = false, settled = false
     let kill: ReturnType<typeof setTimeout> | undefined
     // The group is the shell's own PID, so one signal reaches the shell and everything it started.
@@ -242,13 +249,55 @@ function unfinished(run: RoutineRun): boolean {
   return run.status === 'running' || (run.status === 'confirmed' && !run.confirmed?.outcome)
 }
 
-/** A person's confirmation, as the rule's words read it: the number it quotes, and the rule it names when it names one. */
-interface ConfirmAttempt { number?: number; routine?: Routine }
+/** A person's confirmation: the number the older form quotes, the rule it names, and what else the message said. */
+interface ConfirmAttempt { number?: number; routine?: Routine; note?: string }
+
+/** What one message quotes: the token that names a run, when it carries one, and the words left after it. */
+export interface ExtractedToken { token?: string; rest: string }
 
 /**
- * Reads `text` as a confirmation of one of `rules`: `<keyword> <name> #N`, `<keyword> #N`, or the keyword alone.
+ * A short token a person can quote in a chat reply.
+ * @param prefix A letter naming what the token decides.
+ * @param taken Tokens already in use.
+ * @param random The source of the three random base-36 characters.
+ * @returns A token `taken` does not hold.
+ */
+export function newToken(prefix: string, taken: ReadonlySet<string>, random: () => number = Math.random): string {
+  for (;;) {
+    const body = Math.floor(random() * 46_656).toString(36).padStart(3, '0')
+    const token = `${prefix}${body}`
+    if (!taken.has(token)) return token
+  }
+}
+
+/**
+ * Strip the leading `@mention` runs a group message may carry, treating a no-break space — which a copied token chip
+ * often brings — as an ordinary gap, so `#abc 答复` parses exactly like `#abc 答复`.
+ * @param text The message text.
+ * @returns The text without its leading mentions.
+ */
+export function stripMentions(text: string): string {
+  const unified = text.replace(/\u00A0/gu, ' ')
+  return unified.replace(/^(?:\s*@\S+\s*)+/u, '').trim()
+}
+
+/**
+ * Read the token a reply quotes: `#` and a letter, then up to four letters or digits.
+ * @param text The message text, with its leading mentions stripped.
+ * @returns The token, lowercased, and the remaining text without it.
+ */
+export function extractToken(text: string): ExtractedToken {
+  const match = /#([a-z][0-9a-z]{1,4})\b/i.exec(text)
+  if (match === null) return { rest: text.trim() }
+  const rest = `${text.slice(0, match.index)} ${text.slice(match.index + match[0].length)}`.trim()
+  return { token: match[1]!.toLowerCase(), rest }
+}
+
+/**
+ * Reads `text` as the older confirmation form of one of `rules`: `<keyword> #N`, `<keyword> <name> #N`, or the keyword
+ * alone while one run waits. A token, when the message quotes one, is read before this.
  * @param rules The rules whose reports go to the conversation the text was written in.
- * @param text The message text, with its whitespace normalized.
+ * @param text The message text, with its leading mentions stripped and its whitespace normalized.
  * @returns What the message confirms, or `undefined` when it is not a confirmation at all.
  */
 export function confirmAttempt(rules: readonly Routine[], text: string): ConfirmAttempt | undefined {
@@ -264,6 +313,22 @@ export function confirmAttempt(rules: readonly Routine[], text: string): Confirm
   }
   return undefined
 }
+
+/**
+ * The note a confirmation carries: what the message said besides the instruction — no token (already removed), no
+ * confirmation word, and no `#N`, which only the older form needs.
+ * @param rest The text left after the token was removed.
+ * @param keyword The confirmation word of the run's rule.
+ * @returns The remaining words, with whitespace normalized.
+ */
+export function confirmationNote(rest: string, keyword: string): string {
+  return rest
+    .replace(new RegExp(`^(?:${escapeRegExp(keyword)}\\s*)+`, 'i'), '')
+    .replace(/(?:^|\s)(?:#|＃)\s*\d{1,9}(?=\s|$)/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 
 /** What `Routines` reads and writes: the runs, the rules in force, the report Channel, and the health it reports to. */
 export interface RoutineHost {
@@ -317,22 +382,47 @@ export class Routines {
     if (this.host.lifetime.aborted) return false
     // A routine answers a person. A bot's message, or the agent's own report read back, would otherwise let a rule answer itself.
     if (!trigger.human) return false
-    const rules = this.host.rules().filter(rule => rule.enabled && !this.isDisabled(rule))
+    const enabled = this.host.rules().filter(rule => rule.enabled)
+    // A rule disabled for a slow match still confirms its waiting runs: the pattern decides which messages start a run,
+    // not whether a person may finish one.
+    const rules = enabled.filter(rule => !this.isDisabled(rule))
     if (!rules.length) return false
     const conversation = conversationOf(trigger)
-    const text = trigger.text.replace(/\s+/g, ' ').trim()
+    const text = trigger.text.replace(/\u00A0/gu, ' ').replace(/\s+/g, ' ').trim()
     if (!conversation || !text) return false
-    // A waiting run decides which rules answer a confirmation here: one whose report group was changed after the run
-    // started still confirms that run, because the run recorded where it reported.
-    const pending = rules.some(rule => rule.confirm) ? this.host.store.routines.pending(conversation) : []
-    const confirmable = rules.filter(rule => rule.confirm
+    // A token names exactly one waiting run, so a message that quotes one is a confirmation wherever it was written; a
+    // leading mention is how a person addresses the robot, not part of what they said.
+    const quoted = extractToken(stripMentions(text))
+    if (quoted.token !== undefined) { this.confirmByToken(trigger, quoted, conversation, enabled); return true }
+    // Without a token the older form still works: `<keyword> #N`, which a waiting run in this conversation decides.
+    const pending = enabled.some(rule => rule.confirm) ? this.host.store.routines.pending(conversation) : []
+    const confirmable = enabled.filter(rule => rule.confirm
       && (rule.report.to === conversation || pending.some(run => run.routine === rule.id)))
-    const attempt = confirmable.length ? confirmAttempt(confirmable, text) : undefined
+    const attempt = confirmable.length ? confirmAttempt(confirmable, quoted.rest) : undefined
     if (attempt) { this.confirm(trigger, attempt, conversation, pending); return true }
     const routine = rules.find(rule => this.matches(rule, trigger, conversation, text))
     if (!routine) return false
     this.start(routine, trigger, conversation)
     return true
+  }
+
+  /**
+   * Confirms the one run a token names, and answers a token nothing waits for: a person who replied to the instruction
+   * must never be left wondering whether it was heard.
+   * @param trigger The message quoting the token.
+   * @param quoted The token and the words around it.
+   * @param conversation The conversation the reply was written in, where the answer goes.
+   * @param rules The rules in force, whose confirmation words a note may quote.
+   */
+  private confirmByToken(trigger: Trigger, quoted: ExtractedToken, conversation: string, rules: readonly Routine[]): void {
+    const answer = (text: string): void => {
+      this.send({ source: trigger.source, report: conversation }, key('routine-confirm', trigger.id), text)
+    }
+    const run = this.host.store.routines.byToken(quoted.token!)
+    // A run that already ended, or a token no run recorded, is answered the same way: nothing waits for that token now.
+    if (run?.status !== 'pending') return answer(`#${quoted.token} 这条已经处理过或已过期。`)
+    const keyword = rules.find(rule => rule.id === run.routine)?.confirm?.keyword ?? '确认'
+    this.accept(run, trigger, rules, answer, confirmationNote(quoted.rest, keyword))
   }
 
   /**
@@ -398,6 +488,9 @@ export class Routines {
   private start(routine: Routine, trigger: Trigger, conversation: string): void {
     const run = this.host.store.routines.start({
       id: key('routine-run', routine.id, trigger.id), routine: routine.id, routineName: routine.name, message: trigger.id,
+      // The token names this run for every later message: unique among every run this installation recorded, so a person
+      // never has to repeat the rule's name to say which one they mean.
+      token: newToken('r', new Set(this.host.store.routines.tokens())),
       source: trigger.source, group: conversation, report: routine.report.to, status: 'running', startedAt: nowIso(this.host.now()),
       requestedBy: senderIds(trigger),
       ...(typeof trigger.meta.senderName === 'string' && trigger.meta.senderName ? { requestedName: trigger.meta.senderName } : {}),
@@ -414,7 +507,7 @@ export class Routines {
     // Shutdown stopped waiting for this command and recorded its run already; the Store is closing.
     if (this.closing) return
     const built = this.compose(raw, routine.run.timeoutSeconds,
-      routine.confirm ? this.confirmInstruction(routine, run.number) : '',
+      routine.confirm ? this.confirmInstruction(routine, run) : '',
       found => found.ok ? `例行任务「${routine.name}」#${run.number} 执行成功（退出码 0）`
         : `例行任务「${routine.name}」#${run.number} 执行失败：${found.error ?? ''}`)
     const ended = this.host.now()
@@ -440,14 +533,14 @@ export class Routines {
     const keywordOf = (run: RoutineRun | undefined): string => rules.find(rule => rule.id === run?.routine)?.confirm?.keyword ?? '确认'
     if (attempt.number === undefined) {
       // Without a number, only one run may be waiting: several would leave the word ambiguous.
-      if (pending.length === 1) return this.accept(pending[0]!, trigger, rules, answer)
+      if (pending.length === 1) return this.accept(pending[0]!, trigger, rules, answer, attempt.note)
       if (pending.length === 0) return answer('现在没有待确认的例行任务。')
       return answer(`有多条待确认（${pending.map(run => `#${run.number}`).join('、')}），请回复「${keywordOf(pending[0])} #编号」。`)
     }
     const number = attempt.number
     const waiting = pending.filter(run => run.number === number)
     const subject = attempt.routine ? waiting.find(run => run.routine === attempt.routine!.id) : waiting.length === 1 ? waiting[0] : undefined
-    if (subject) return this.accept(subject, trigger, rules, answer)
+    if (subject) return this.accept(subject, trigger, rules, answer, attempt.note)
     // A number is allocated per rule, so #3 may wait in two rules at once; the message then has to name one of them.
     if (waiting.length > 1) {
       return answer(`#${number} 在多个例行任务里待确认（${waiting.map(run => run.routineName).join('、')}），`
@@ -467,7 +560,7 @@ export class Routines {
    * Confirms one waiting run: it must still be in time, the person must be the one who started it, and only the first
    * confirmation of it runs the command.
    */
-  private accept(subject: RoutineRun, trigger: Trigger, rules: readonly Routine[], answer: (text: string) => void): void {
+  private accept(subject: RoutineRun, trigger: Trigger, rules: readonly Routine[], answer: (text: string) => void, note = ''): void {
     const routine = rules.find(rule => rule.id === subject.routine)
     if (!routine?.confirm) {
       this.host.store.routines.save({ ...subject, status: 'expired' })
@@ -499,31 +592,34 @@ export class Routines {
     const claimed: RoutineRun = { ...subject, status: 'confirmed', confirmed: { at: nowIso(this.host.now()), by: trigger.actor.id } }
     // The claim is a compare-and-set: two confirmations of one number race, and exactly one of them runs the command.
     if (!this.host.store.routines.claim(claimed)) return answer(`确认 #${subject.number} 未执行：这条已经确认过了。`)
-    this.track(claimed.id, this.perform(routine, claimed, trigger))
+    this.track(claimed.id, this.perform(routine, claimed, trigger, note))
   }
 
   /**
    * The lines that ask a person to confirm, with the instruction alone in a fence of its own so it can be copied whole.
    *
-   * A number is unique within its rule, so `确认 #3` alone is enough unless more than one rule reports into this
-   * conversation: the instruction then names the rule, because the same number may be waiting in another one.
+   * The instruction is the run's token, which names this run and no other: a person replies with it alone, or with it and
+   * the changes they want applied. A run recorded before tokens existed still asks with its rule's number.
    * @param routine The rule whose run waits for a confirmation.
-   * @param number The run's number within its rule.
+   * @param run The run the instruction names.
    * @returns One explanatory line, a blank line, and a fence holding only the instruction.
    */
-  private confirmInstruction(routine: Routine, number: number): string {
+  private confirmInstruction(routine: Routine, run: RoutineRun): string {
     const { keyword, ttlHours } = routine.confirm!
-    const reporting = this.host.rules().filter(rule => rule.confirm && rule.report.to === routine.report.to)
-    const instruction = reporting.length > 1 ? `${keyword} ${routine.name} #${number}` : `${keyword} #${number}`
+    const instruction = run.token === undefined ? `${keyword} #${run.number}` : `#${run.token}`
     return `回复下面的指令确认执行；${ttlHours} 小时内有效。\n\n\`\`\`\n${instruction}\n\`\`\``
   }
 
-  /** Runs the confirmed command of `run` and records and reports its outcome. */
-  private async perform(routine: Routine, claimed: RoutineRun, trigger: Trigger): Promise<void> {
+  /**
+   * Runs the confirmed command of `run` and records and reports its outcome.
+   * @param note What the confirmation said besides the instruction, passed to the command as `ROUTINE_CONFIRM_TEXT` and
+   *   quoted in the report so the conversation can match it with what the command applied.
+   */
+  private async perform(routine: Routine, claimed: RoutineRun, trigger: Trigger, note: string): Promise<void> {
     const raw = await this.command(routine.confirm!.command, routine.run.stdin === 'message' ? trigger.text : undefined,
-      routine.run.timeoutSeconds * 1000)
+      routine.run.timeoutSeconds * 1000, { ROUTINE_CONFIRM_TEXT: note })
     if (this.closing) return
-    const built = this.compose(raw, routine.run.timeoutSeconds, '',
+    const built = this.compose(raw, routine.run.timeoutSeconds, note ? `按你的调整：${note}` : '',
       found => found.ok ? `确认 #${claimed.number} 已执行（「${routine.name}」下一步，退出码 0）`
         : `确认 #${claimed.number} 执行失败：${found.error ?? ''}`)
     // A confirmation that failed is the run's failure too: a panel that showed the write as confirmed would hide it.
@@ -643,9 +739,12 @@ export class Routines {
   /** Whether a run's wait for its confirmation is over. */
   private lapsed(run: RoutineRun): boolean { return !!run.expiresAt && run.expiresAt <= nowIso(this.host.now()) }
 
-  /** Runs one command line under the shutdown signal of this orchestrator. */
-  private command(command: string, stdin: string | undefined, timeoutMs: number): Promise<ShellOutcome> {
-    return shell(command, { stdin, timeoutMs, signal: this.host.lifetime })
+  /**
+   * Runs one command line under the shutdown signal of this orchestrator.
+   * @param env Variables this one command adds to the minimal environment, such as what a confirmation asked for.
+   */
+  private command(command: string, stdin: string | undefined, timeoutMs: number, env?: NodeJS.ProcessEnv): Promise<ShellOutcome> {
+    return shell(command, { stdin, timeoutMs, signal: this.host.lifetime, ...env === undefined ? {} : { env } })
   }
 
   /** Queues one message for the conversation a report or a refusal goes to. */

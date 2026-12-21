@@ -455,6 +455,37 @@ it('numbers runs per rule, settling the number before the command ends', async (
     ['report', 2, 'succeeded'], ['report', 1, 'succeeded']])
 })
 
+it('writes every application when the confirmation names only one', async () => {
+  // The plugin passes the words through; the command decides. An application the person did not name is written with its
+  // algorithm value — a confirmation accepts the whole plan, it does not skip what it does not mention.
+  const command = [
+    'd=100; a=30; s=20',
+    'case "$ROUTINE_CONFIRM_TEXT" in',
+    '  *"daogou改为"*) d=${ROUTINE_CONFIRM_TEXT#*daogou改为}; d=${d%%[!0-9]*};;',
+    'esac',
+    "printf 'text=%s\\ndaogou=%s\\napi-shop=%s\\nshop=%s' \"$ROUTINE_CONFIRM_TEXT\" \"$d\" \"$a\" \"$s\"",
+  ].join('\n')
+  const runner = routines([rule({ run: { command: 'printf ready', stdin: 'none' }, confirm: { command } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const token = store.routines.recent()[0]!.token!
+  expect(runner.handle(confirmation(`#${token} daogou改为130`, 'm2'))).toBe(true)
+  await runner.stop()
+  const outcome = store.routines.recent()[0]!.confirmed!.outcome!
+  expect(outcome.ok).toBe(true)
+  // All three were written: the named one from the person, the others from the algorithm.
+  expect(outcome.summary).toContain('text=daogou改为130')
+  expect(outcome.summary).toContain('daogou=130')
+  expect(outcome.summary).toContain('api-shop=30')
+  expect(outcome.summary).toContain('shop=20')
+  // The adjustment line names only what the person changed, never the applications it left alone.
+  const text = messages.at(-1)!.text
+  const adjustment = text.slice(text.indexOf('按你的调整：'))
+  expect(adjustment).toContain('daogou改为130')
+  expect(adjustment).not.toContain('api-shop')
+  expect(adjustment).not.toContain('shop=')
+})
+
 it('puts exactly two fences in a pending report, with the instruction alone in the second', async () => {
   const output = '====\n副本数: 6\n===='
   const runner = routines([rule({ run: { command: `printf '%s' '${output}'`, stdin: 'none' }, confirm: { command: 'printf merged' } })])
@@ -465,7 +496,7 @@ it('puts exactly two fences in a pending report, with the instruction alone in t
   // Two fences, each closed on its own: the output first, the instruction second, nothing nested.
   expect(parts).toHaveLength(5)
   expect(parts[1]).toBe('\n====\n副本数: 6\n====\n')
-  expect(parts[3]).toBe('\n确认 #1\n')
+  expect(parts[3]).toBe(`\n#${store.routines.recent()[0]!.token!}\n`)
   expect(parts[4]).toBe('')
 })
 
@@ -476,18 +507,105 @@ it('offers the instruction below a failed run too, once', async () => {
   const text = messages[0]!.text
   expect(text).toContain('例行任务「报备」#1 执行失败：退出码 3')
   // A person may retry, so the instruction is still offered.
-  expect(text.split('```')[3]).toBe('\n确认 #1\n')
+  expect(text.split('```')[3]).toBe(`\n#${store.routines.recent()[0]!.token!}\n`)
   expect(store.routines.recent()[0]!.status).toBe('failed')
 })
 
-it('names the rule in the instruction when more than one rule confirms into the group', async () => {
+it('names each waiting run with its own token, so two rules never collide', async () => {
   const runner = routines([rule({ confirm: { command: 'printf merged' } }),
     rule({ id: 'alert', name: '预警', when: { group: GROUP, matches: '^预警' }, confirm: { command: 'printf cleared' } })])
-  expect(runner.handle(trigger())).toBe(true)
+  runner.handle(trigger())
+  runner.handle(trigger({ id: 'dingtalk:m7', text: '预警：磁盘要满', meta: { conversationId: GROUP, messageId: 'm7' } }))
   await runner.stop()
-  // The same number may wait in either rule, so the bare form would be ambiguous.
-  expect(messages.at(-1)!.text).toContain('```\n确认 报备 #1\n```')
-  expect(messages.at(-1)!.text).not.toContain('```\n确认 #1\n```')
+  const [alertRun, reportRun] = store.routines.recent()
+  expect(alertRun!.token).toMatch(/^r[0-9a-z]{3}$/)
+  expect(reportRun!.token).toMatch(/^r[0-9a-z]{3}$/)
+  expect(alertRun!.token).not.toBe(reportRun!.token)
+  // Each token names exactly one run, so no rule name is needed to confirm it.
+  expect(runner.handle(confirmation(`#${reportRun!.token}`, 'm8'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.get(reportRun!.id)!.status).toBe('confirmed')
+  expect(store.routines.get(alertRun!.id)!.status).toBe('pending')
+  expect(runner.handle(confirmation(`#${alertRun!.token}`, 'm9'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.get(alertRun!.id)!.status).toBe('confirmed')
+})
+
+it('hands the changes a token reply carries to the command, and quotes them back', async () => {
+  const runner = routines([rule({ run: { command: 'printf ready', stdin: 'none' },
+    confirm: { command: 'printf "%s" "$ROUTINE_CONFIRM_TEXT"' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const token = store.routines.recent()[0]!.token!
+  expect(runner.handle(confirmation(`#${token} daogou改为120，api-shop 30，shop 20`, 'm2'))).toBe(true)
+  await runner.stop()
+  // The command received exactly what the person said besides the token, and the report quotes it.
+  expect(store.routines.recent()[0]).toMatchObject({ status: 'confirmed',
+    confirmed: { outcome: { ok: true, summary: 'daogou改为120，api-shop 30，shop 20' } } })
+  expect(messages.at(-1)!.text).toContain('按你的调整：daogou改为120，api-shop 30，shop 20')
+})
+
+it('leaves the confirmation text empty for the older form', async () => {
+  const runner = routines([rule({ run: { command: 'printf ready', stdin: 'none' },
+    confirm: { command: 'printf "[%s]" "$ROUTINE_CONFIRM_TEXT"' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(runner.handle(confirmation('确认 #1'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.confirmed!.outcome!.summary).toBe('[]')
+  expect(messages.at(-1)!.text).not.toContain('按你的调整')
+})
+
+it('reads a token through a leading mention and a no-break space', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const first = store.routines.recent()[0]!.token!
+  // A mention run before the token is how a person addresses the robot, not part of the instruction.
+  expect(runner.handle(confirmation(`@小钉 #${first}`, 'm2'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('confirmed')
+  runner.handle(trigger({ id: 'dingtalk:m3', meta: { conversationId: GROUP, messageId: 'm3' } }))
+  await runner.stop()
+  const second = store.routines.recent()[0]!.token!
+  // A copied token chip often carries a no-break space; it parses like an ordinary one.
+  expect(runner.handle(confirmation(`#${second}\u00A0`, 'm4'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('confirmed')
+})
+
+it('answers a token nothing waits for instead of staying silent', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  expect(runner.handle(confirmation('#rzzz', 'm2'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe('#rzzz 这条已经处理过或已过期。')
+  expect(store.routines.recent()[0]!.status).toBe('pending')
+})
+
+it('answers a token that already confirmed its run as handled', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const token = store.routines.recent()[0]!.token!
+  expect(runner.handle(confirmation(`#${token}`, 'm2'))).toBe(true)
+  await runner.stop()
+  expect(store.routines.recent()[0]!.status).toBe('confirmed')
+  expect(runner.handle(confirmation(`#${token}`, 'm3'))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toBe(`#${token} 这条已经处理过或已过期。`)
+})
+
+it('refuses a token reply from anyone but the initiator, and leaves the run waiting', async () => {
+  const runner = routines([rule({ confirm: { command: 'printf merged' } })])
+  runner.handle(trigger())
+  await runner.stop()
+  const token = store.routines.recent()[0]!.token!
+  expect(runner.handle(confirmation(`#${token} daogou改为130`, 'm2', { actor: { source: 'dingtalk', id: 'staff-2' } }))).toBe(true)
+  await runner.stop()
+  expect(messages.at(-1)!.text).toContain('只有发起人 王云鹤 可以确认')
+  expect(store.routines.recent()[0]!.status).toBe('pending')
 })
 
 it('waits for a confirmation, runs its command, and reports both steps', async () => {
@@ -496,9 +614,11 @@ it('waits for a confirmation, runs its command, and reports both steps', async (
   runner.handle(trigger())
   await runner.stop()
   expect(store.routines.recent()).toMatchObject([{ status: 'pending', number: 1, expiresAt: '2026-03-02T00:00:00.000Z' }])
-  // The instruction is a fence of its own, below the output's fence, so it can be copied whole.
-  expect(messages.at(-1)!.text).toContain('回复下面的指令确认执行；24 小时内有效。\n\n```\n确认 #1\n```')
-  expect(messages.at(-1)!.text.split('```')[3]).toBe('\n确认 #1\n')
+  // The instruction is the run's token, in a fence of its own below the output's fence, so it can be copied whole.
+  const token = store.routines.recent()[0]!.token!
+  expect(token).toMatch(/^r[0-9a-z]{3}$/)
+  expect(messages.at(-1)!.text).toContain(`回复下面的指令确认执行；24 小时内有效。\n\n\`\`\`\n#${token}\n\`\`\``)
+  expect(messages.at(-1)!.text.split('```')[3]).toBe(`\n#${token}\n`)
   expect(runner.handle(confirmation('确认 #1'))).toBe(true)
   await runner.stop()
   expect(store.routines.recent()).toMatchObject([{ status: 'confirmed', confirmed: { by: 'staff-1', outcome: { ok: true, exitCode: 0 } } }])
