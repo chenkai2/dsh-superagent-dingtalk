@@ -18,6 +18,13 @@ so a version here without a link is one whose release was superseded before publ
 - `@deepseek-ai/schemastery` 提到 `3.20.0-alpha.4`、`@deepseek-ai/dsh-mcp-client` 提到 `0.3.0-alpha.1`，与 DSH 0.3.0 一致，
   避免同一进程里出现两份 schemastery。
 
+## 0.0.53 — 2026-12-27
+
+### Changed
+
+- 适配 DeepSeek Harness 0.4.x：`engines.dsh` 从 `^0.3.0-alpha.1` 放宽为 `>=0.3.0-alpha.1 <0.5.0-0`
+  （旧的 `^0.3.0-alpha.1` 不接受 0.4.0-rc.1，插件会被宿主跳过）。
+
 ## 0.0.52 — 2026-12-22
 
 ### Added
